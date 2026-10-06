@@ -1,4 +1,6 @@
+using System;
 using System.Windows.Forms;
+using SmartFarm.Core.Common;
 using SmartFarm.UI.Controls;
 
 namespace SmartFarm.Features.IoT.Views;
@@ -7,33 +9,25 @@ public partial class IoTDashboardView : UserControl
 {
     public IoTDashboardView()
     {
+        FeaturePage.Demand(Permission.ViewIoT);
         InitializeComponent();
-        var page = ViewLayout.Page(this, "IoT & Điều khiển", "Giám sát cảm biến và thiết bị trong nông trại");
-        var metrics = ViewLayout.Columns(25, 25, 25, 25);
-        ViewLayout.Cells(metrics, ViewLayout.Metric("Nhiệt độ"), ViewLayout.Metric("Độ ẩm đất"),
-            ViewLayout.Metric("Độ ẩm không khí"), ViewLayout.Metric("Ánh sáng"));
-        ViewLayout.Add(page, metrics, 158);
-        var monitoring = ViewLayout.Card("Trạng thái thiết bị",
-            ViewLayout.Grid("Thiết bị", "Khu vực", "Trạng thái", "Lần cập nhật"));
-        var controls = ViewLayout.Card("Điều khiển thiết bị",
-            ViewLayout.EmptyState("Chưa kết nối thiết bị để điều khiển"));
-        controls.Visible = false;
-        ViewLayout.Add(page, ViewLayout.Tabs(i => { monitoring.Visible = i == 0; controls.Visible = i == 1; },
-            "Giám sát", "Điều khiển"), 58);
-        var host = new Panel { Dock = DockStyle.Fill };
-        controls.Dock = DockStyle.Fill; monitoring.Dock = DockStyle.Fill;
-        host.Controls.Add(controls); host.Controls.Add(monitoring);
-        ViewLayout.Add(page, host, 313);
-        var settings = ViewLayout.Columns(50, 50);
-        ViewLayout.Cells(settings,
-            ViewLayout.Card("Tưới tự động", ViewLayout.Form(
-                ("Chế độ tưới", ViewLayout.Select("Chưa cấu hình")),
-                ("Ngưỡng độ ẩm (%)", new AppTextBox { PlaceholderText = "Chưa cấu hình" }),
-                ("Thời gian tưới (phút)", new AppTextBox { PlaceholderText = "Chưa cấu hình" }))),
-            ViewLayout.Card("Ngưỡng cảnh báo", ViewLayout.Form(
-                ("Nhiệt độ (°C)", new AppTextBox { PlaceholderText = "Chưa cấu hình" }),
-                ("Độ ẩm đất (%)", new AppTextBox { PlaceholderText = "Chưa cấu hình" }),
-                ("Ánh sáng (lux)", new AppTextBox { PlaceholderText = "Chưa cấu hình" }))));
-        ViewLayout.Add(page, settings, 318);
+        FeaturePage.Attach(this, "Thiết bị & cảm biến", "Quản lý thiết bị, cấu hình cảm biến và giám sát dữ liệu đo.",
+            new FeatureTab("Thiết bị", FeaturePage.PendingSection(
+                "Thiết bị được gắn với nhà kính và mã Arduino.",
+                new[] { "Tên thiết bị", "Nhà kính", "Loại thiết bị", "Vị trí lắp đặt", "Mã Arduino", "Trạng thái kết nối" },
+                AuthorizationService.HasPermission(Permission.ManageDevices)
+                    ? new[] { "Thêm thiết bị", "Cập nhật thiết bị" } : Array.Empty<string>())),
+            new FeatureTab("Cảm biến", FeaturePage.PendingSection(
+                "Mỗi cảm biến có loại, đơn vị, ngưỡng tối thiểu/tối đa và trạng thái hoạt động.",
+                new[] { "Mã cảm biến", "Thiết bị", "Loại cảm biến", "Đơn vị", "Ngưỡng min", "Ngưỡng max", "Trạng thái" },
+                AuthorizationService.HasPermission(Permission.ManageSensors)
+                    ? new[] { "Thêm cảm biến", "Cấu hình ngưỡng" } : Array.Empty<string>())),
+            new FeatureTab("Dữ liệu đo", FeaturePage.PendingSection(
+                "Giá trị cảm biến theo thời gian; dữ liệu và biểu đồ sẽ được kết nối ở giai đoạn nghiệp vụ.",
+                new[] { "Cảm biến", "Giá trị", "Đơn vị", "Thời gian ghi" })),
+            new FeatureTab("Cảnh báo", FeaturePage.PendingSection(
+                "Theo dõi mức độ, trạng thái, người xử lý và thời gian xử lý cảnh báo.",
+                new[] { "Cảm biến", "Giá trị đo", "Mức độ", "Thời gian phát sinh", "Trạng thái xử lý", "Người xử lý", "Thời gian xử lý" },
+                "Nhận xử lý", "Đánh dấu đã xử lý")));
     }
 }

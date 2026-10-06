@@ -5,5 +5,14 @@ public partial class MembersView
 {
     private System.ComponentModel.IContainer? components = null;
     protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
-    private void InitializeComponent() { components = new System.ComponentModel.Container(); Name = "MembersView"; Dock = DockStyle.Fill; }
+    private void InitializeComponent()
+    {
+        SuspendLayout();
+        // 
+        // MembersView
+        // 
+        Name = "MembersView";
+        Size = new System.Drawing.Size(1159, 1242);
+        ResumeLayout(false);
+    }
 }

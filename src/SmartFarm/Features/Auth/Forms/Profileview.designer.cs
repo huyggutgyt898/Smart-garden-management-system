@@ -44,11 +44,13 @@ partial class ProfileView
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
+            RowCount = 6,
+            AutoScroll = true,
             BackColor = AppColors.Card,
             Padding = new Padding(3, 2, 8, 2)
         };
-        info.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
-        info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64));
 
         (string caption, Label value)[] rows =
         {
@@ -101,8 +103,8 @@ partial class ProfileView
         body.Controls.Add(lblNotice);                                               // Bottom
         body.Controls.Add(ViewLayout.Actions(btnChangePassword, btnEditProfile));   // Bottom (sát đáy)
 
-        TableLayoutPanel stack = ViewLayout.Page(this, "Hồ sơ cá nhân", "Thông tin tài khoản đang đăng nhập");
-        ViewLayout.Add(stack, ViewLayout.Card("Thông tin cá nhân", body), 440);
+        FeaturePage.Attach(this, "Tài khoản cá nhân", "Thông tin tài khoản đang đăng nhập và đổi mật khẩu.",
+            new FeatureTab("Hồ sơ cá nhân", ViewLayout.Card("Thông tin cá nhân", body)));
 
         Name = "ProfileView";
         AutoScaleMode = AutoScaleMode.Dpi;

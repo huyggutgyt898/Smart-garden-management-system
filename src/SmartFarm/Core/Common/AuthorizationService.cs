@@ -84,10 +84,12 @@ public static class AuthorizationService
         [AppRoutes.Greenhouses] = Permission.ViewGreenhouses,
         [AppRoutes.Members] = Permission.ManageMembers,
         [AppRoutes.Plants] = Permission.ViewCrops,
+        [AppRoutes.Seasons] = Permission.UpdateSeasons,
         [AppRoutes.Tasks] = Permission.ViewTasks,
         [AppRoutes.IoT] = Permission.ViewIoT,
+        [AppRoutes.Ai] = Permission.UseAi,
         [AppRoutes.Statistics] = Permission.ViewReports,
-        [AppRoutes.Accounts] = Permission.ManageAccounts
+        [AppRoutes.Profile] = Permission.ChangeOwnPassword
     };
 
     public static bool HasPermission(User? user, Permission permission)

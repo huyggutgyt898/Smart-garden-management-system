@@ -2,6 +2,7 @@ using System;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
 using SmartFarm.Features.Auth.Models;
+using SmartFarm.UI.Controls;
 using SmartFarm.UI.Theme;
 
 namespace SmartFarm.Features.Auth.Forms;
@@ -15,6 +16,7 @@ public partial class ProfileView : UserControl
 {
     public ProfileView()
     {
+        FeaturePage.Demand(Permission.ChangeOwnPassword);
         InitializeComponent();
         btnChangePassword.Click += OnChangePasswordClick;
         // Nạp lại mỗi lần view hiện ra để luôn khớp với phiên đăng nhập hiện tại.

@@ -1,4 +1,6 @@
+using System;
 using System.Windows.Forms;
+using SmartFarm.Core.Common;
 using SmartFarm.UI.Controls;
 
 namespace SmartFarm.Features.Garden.Views;
@@ -7,31 +9,26 @@ public partial class GardenView : UserControl
 {
     public GardenView()
     {
+        FeaturePage.Demand(Permission.ViewGreenhouses);
         InitializeComponent();
-        var page = ViewLayout.Page(this, "Khu vườn & ô đất", "Quản lý khu vực canh tác và thông tin từng ô đất");
-        var areas = new Panel { Dock = DockStyle.Fill };
-        var areaRow = ViewLayout.Columns(40, 60);
-        ViewLayout.Cells(areaRow,
-            ViewLayout.Card("Danh sách khu vực", ViewLayout.Grid("Khu vực", "Diện tích", "Trạng thái")),
-            ViewLayout.Card("Sơ đồ khu vực", ViewLayout.EmptyState("Chưa có khu vực để hiển thị")));
-        areas.Controls.Add(areaRow);
-        var plots = new Panel { Dock = DockStyle.Fill, Visible = false };
-        var plotRow = ViewLayout.Columns(62, 38);
-        ViewLayout.Cells(plotRow,
-            ViewLayout.Card("Sơ đồ ô đất", ViewLayout.EmptyState("Chưa có ô đất")),
-            ViewLayout.Card("Chi tiết ô đất", ViewLayout.EmptyState("Chọn một ô đất để xem chi tiết")));
-        plots.Controls.Add(plotRow);
-        ViewLayout.Add(page, ViewLayout.Tabs(i => { areas.Visible = i == 0; plots.Visible = i == 1; },
-            "Khu vực", "Ô đất"), 59);
-        var tabHost = new Panel { Dock = DockStyle.Fill };
-        tabHost.Controls.Add(plots);
-        tabHost.Controls.Add(areas);
-        ViewLayout.Add(page, tabHost, 402);
-        var lower = ViewLayout.Columns(50, 50);
-        ViewLayout.Cells(lower,
-            ViewLayout.Card("Thông tin canh tác", ViewLayout.EmptyState()),
-            ViewLayout.Card("Cảm biến theo khu vực", ViewLayout.EmptyState("Chưa kết nối cảm biến")));
-        ViewLayout.Add(page, lower, 222);
-        ViewLayout.Add(page, ViewLayout.Actions(ViewLayout.PendingAction("Thêm khu vực")), 58);
+        if (AppSession.IsTechnician && AppSession.CurrentGreenhouseId is null)
+        {
+            FeaturePage.Attach(this, "Nhà kính", "Bạn chưa được phân công nhà kính.",
+                new FeatureTab("Nhà kính được giao", FeaturePage.PendingSection(
+                    "Liên hệ quản trị viên để được phân công nhà kính.")));
+            return;
+        }
+
+        string description = AppSession.IsTechnician
+            ? "Chỉ hiển thị nhà kính được phân công. " + FeaturePage.ScopeDescription()
+            : "Quản lý tên nhà kính, vị trí, người quản lý và xem các thông tin liên quan.";
+        string[] actions = AuthorizationService.HasPermission(Permission.ManageGreenhouses)
+            ? new[] { "Thêm nhà kính", "Cập nhật thông tin" } : Array.Empty<string>();
+        FeaturePage.Attach(this, "Nhà kính", description,
+            new FeatureTab("Danh sách nhà kính", FeaturePage.PendingSection(
+                "Danh sách sẽ được nạp trong phạm vi được phân quyền.",
+                new[] { "Mã nhà kính", "Tên nhà kính", "Vị trí", "Người quản lý" }, actions)),
+            new FeatureTab("Thông tin liên quan", FeaturePage.PendingSection(
+                "Chọn nhà kính để xem nhân viên, mùa vụ, thiết bị và công việc liên quan.")));
     }
 }

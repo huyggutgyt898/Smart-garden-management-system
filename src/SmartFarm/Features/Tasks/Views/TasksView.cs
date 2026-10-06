@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Windows.Forms;
+using SmartFarm.Core.Common;
 using SmartFarm.UI.Controls;
 
 namespace SmartFarm.Features.Tasks.Views;
@@ -7,23 +9,25 @@ public partial class TasksView : UserControl
 {
     public TasksView()
     {
+        FeaturePage.Demand(Permission.ViewTasks);
         InitializeComponent();
-        var page = ViewLayout.Page(this, "Công việc", "Theo dõi và lên lịch chăm sóc nông trại");
-        var tabs = ViewLayout.Tabs(_ => { }, "Tất cả", "Đang thực hiện", "Hoàn thành");
-        tabs.Controls.Add(new SearchBox { Width = 260, Margin = new Padding(12, 2, 0, 0) });
-        ViewLayout.Add(page, tabs, 60);
-        var split = ViewLayout.Columns(62, 38);
-        var form = ViewLayout.Form(("Công việc", new AppTextBox()),
-            ("Khu vực", ViewLayout.Select("Chọn khu vực")),
-            ("Ngày thực hiện", new AppTextBox { PlaceholderText = "Chưa chọn ngày" }),
-            ("Người phụ trách", ViewLayout.Select("Chọn thành viên")),
-            ("Mức ưu tiên", ViewLayout.Select("Chọn mức ưu tiên", "Cao", "Trung bình", "Thấp")));
-        var formCard = ViewLayout.Card("Tạo lịch chăm sóc", form);
-        formCard.Controls.Add(ViewLayout.Actions(ViewLayout.PendingAction("Tạo lịch")));
-        ViewLayout.Cells(split,
-            ViewLayout.Card("Danh sách công việc", ViewLayout.Grid("Công việc", "Khu vực", "Người phụ trách", "Ưu tiên", "Trạng thái")),
-            formCard);
-        ViewLayout.Add(page, split, 552);
-        ViewLayout.Add(page, ViewLayout.Card("Tiến độ theo khu vực", ViewLayout.EmptyState()), 190);
+        var sections = new List<FeatureTab>
+        {
+            new( AppSession.IsTechnician ? "Việc của tôi" : "Danh sách công việc",
+                FeaturePage.PendingSection("Theo dõi công việc theo người nhận và nhà kính được phép truy cập.",
+                    new[] { "Tiêu đề", "Nhà kính", "Người giao", "Người nhận", "Ngày giao", "Hạn hoàn thành", "Trạng thái", "Trạng thái duyệt" },
+                    AuthorizationService.HasPermission(Permission.CreateTasks)
+                        ? new[] { "Giao công việc" } : System.Array.Empty<string>())),
+            new("Báo cáo kết quả", FeaturePage.PendingSection(
+                "Ghi nội dung đã thực hiện, kết quả, thời gian hoàn thành và tệp đính kèm.",
+                new[] { "Công việc", "Nội dung kết quả", "Thời gian hoàn thành", "Ảnh đính kèm", "Tài liệu đính kèm" },
+                "Nộp kết quả"))
+        };
+        if (AuthorizationService.HasPermission(Permission.ApproveTasks))
+            sections.Add(new FeatureTab("Phê duyệt", FeaturePage.PendingSection(
+                "Quản trị viên xem báo cáo và phê duyệt kết quả công việc.",
+                new[] { "Công việc", "Người nhận", "Trạng thái duyệt", "Người duyệt", "Thời gian duyệt" },
+                "Duyệt kết quả", "Yêu cầu bổ sung")));
+        FeaturePage.Attach(this, "Công việc", "Theo dõi thực hiện, báo cáo kết quả và phê duyệt theo quyền.", sections.ToArray());
     }
 }

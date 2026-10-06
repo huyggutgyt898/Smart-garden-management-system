@@ -1,17 +1,22 @@
 namespace SmartFarm.Core.Common;
 
 /// <summary>
-/// Tên route dùng chung cho Sidebar, MainDashboardForm và AuthorizationService.
-/// Giá trị chính là nhãn hiển thị trên Sidebar; muốn đổi nhãn chỉ cần sửa tại đây.
+/// Khóa điều hướng ổn định. Nhãn tiếng Việt được khai báo ở NavigationHelper,
+/// độc lập với khóa dùng để kiểm tra quyền.
 /// </summary>
 public static class AppRoutes
 {
-    public const string Dashboard = "Dashboard";
-    public const string Greenhouses = "Khu vườn & ô đất";
-    public const string Members = "Thành viên";
-    public const string Plants = "Cây trồng";
-    public const string Tasks = "Công việc";
-    public const string IoT = "IoT & Điều khiển";
-    public const string Statistics = "Thống kê";
-    public const string Accounts = "Tài khoản & phân quyền";
+    public const string Dashboard = "overview";
+    public const string Greenhouses = "greenhouses";
+    public const string Members = "members";
+    public const string Plants = "plants";
+    public const string Seasons = "seasons";
+    public const string Tasks = "tasks";
+    public const string IoT = "iot";
+    public const string Ai = "ai";
+    public const string Statistics = "reports";
+    public const string Profile = "profile";
+
+    // Giữ tên cũ cho nơi còn tham chiếu. Quản lý tài khoản nằm trong trang Nhân viên.
+    public const string Accounts = Members;
 }

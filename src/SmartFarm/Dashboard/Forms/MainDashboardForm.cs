@@ -1,21 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
-using SmartFarm.Dashboard.Views;
 using SmartFarm.Features.Auth.Forms;
-using SmartFarm.Features.Auth.Models;
-using SmartFarm.Features.Auth.Views;
-using SmartFarm.Features.Garden.Views;
-using SmartFarm.Features.IoT.Views;
-using SmartFarm.Features.Plants.Views;
-using SmartFarm.Features.Tasks.Views;
+using SmartFarm.UI.Controls;
+using SmartFarm.UI.Helpers;
 
 namespace SmartFarm.Dashboard.Forms;
 
 public partial class MainDashboardForm : Form
 {
-    private string currentRoute = AppRoutes.Dashboard;
+    private readonly Dictionary<string, UserControl> openedViews = new(StringComparer.Ordinal);
+    private string currentRoute = string.Empty;
 
     /// <summary>true nếu Dashboard đóng do người dùng chọn Đăng xuất (LoginForm sẽ hiện lại).</summary>
     public bool LogoutRequested { get; private set; }
@@ -29,79 +26,76 @@ public partial class MainDashboardForm : Form
         InitializeComponent();
         if (designMode) return;
 
-        ShowCurrentUserInTitle();
+        DoubleBuffered = true;
         pnlSidebar.Navigate += Navigate;
         pnlSidebar.ChangePasswordRequested += ShowChangePasswordDialog;
         pnlSidebar.LogoutRequested += ConfirmLogout;
+        Shown += (_, _) => FitMinimumToWorkingArea();
         Navigate(AppRoutes.Dashboard);
     }
 
-    private void ShowCurrentUserInTitle()
+    private bool EnsureSession()
     {
-        User? user = AppSession.CurrentUser;
-        if (user != null) Text += " | " + user.HoTen + " - " + user.RoleDisplayName;
+        if (AppSession.CurrentUser is { TrangThai: true }) return true;
+        LogoutRequested = true;
+        Close();
+        return false;
     }
 
     private void Navigate(string route)
     {
-        // Phiên đã mất (ví dụ SignOut ở nơi khác) => quay về màn hình đăng nhập.
-        if (!AppSession.IsAuthenticated)
-        {
-            LogoutRequested = true;
-            Close();
-            return;
-        }
-
-        // Lớp bảo vệ theo route: kiểm tra quyền TRƯỚC khi tạo View, bất kể route đến từ Sidebar hay từ code.
-        if (!AuthorizationService.CanAccess(route, AppSession.CurrentUser))
+        if (!EnsureSession()) return;
+        if (!AuthorizationService.CanAccess(route) || NavigationHelper.Find(route) is not NavigationItem page)
         {
             DenyAccess();
             return;
         }
 
-        UserControl view;
+        if (!openedViews.TryGetValue(route, out UserControl? view))
+        {
+            try { view = NavigationHelper.CreateView(route); }
+            catch (UnauthorizedAccessException) { DenyAccess(); return; }
+            view.Dock = DockStyle.Fill;
+            view.Visible = false;
+            openedViews.Add(route, view);
+            pnlContent.Controls.Add(view);
+        }
+
+        pnlContent.SuspendLayout();
         try
         {
-            view = CreateView(route);
+            // Giữ lại mỗi trang cho tới khi Dashboard đóng: không mất tab hoặc dữ liệu đang nhập.
+            foreach (UserControl opened in openedViews.Values)
+                if (!ReferenceEquals(opened, view)) opened.Visible = false;
+            view.Visible = true;
+            view.BringToFront();
+            currentRoute = route;
+            pnlSidebar.SelectItem(route);
+            lblPageTitle.Text = page.Title;
+            lblScope.Text = FeaturePage.ScopeDescription();
+            var user = AppSession.CurrentUser;
+            Text = "SmartFarm - " + page.Title + " | " + user?.HoTen + " - " + user?.RoleDisplayName;
         }
-        catch (UnauthorizedAccessException)
-        {
-            // View tự kiểm tra quyền thêm một lần nữa (lớp bảo vệ thứ hai).
-            DenyAccess();
-            return;
-        }
-
-        currentRoute = route;
-        pnlSidebar.SelectItem(route);
-        var old = pnlContent.Controls.Count > 0 ? pnlContent.Controls[0] : null;
-        pnlContent.Controls.Clear();
-        old?.Dispose();
-        view.Dock = DockStyle.Fill;
-        pnlContent.Controls.Add(view);
+        finally { pnlContent.ResumeLayout(true); }
     }
 
-    private static UserControl CreateView(string route) => route switch
+    private void FitMinimumToWorkingArea()
     {
-        AppRoutes.Dashboard => new OverviewView(),
-        AppRoutes.Greenhouses => new GardenView(),
-        AppRoutes.Members => new MembersView(),
-        AppRoutes.Plants => new PlantsView(),
-        AppRoutes.Tasks => new TasksView(),
-        AppRoutes.IoT => new IoTDashboardView(),
-        AppRoutes.Statistics => new StatisticsView(),
-        AppRoutes.Accounts => new AccountsView(),
-        _ => throw new UnauthorizedAccessException("Route không hợp lệ: " + route)
-    };
+        var area = Screen.FromControl(this).WorkingArea;
+        MinimumSize = new System.Drawing.Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+    }
 
     private void DenyAccess()
     {
         MessageBox.Show(this, "Bạn không có quyền truy cập chức năng này.", "Không đủ quyền",
             MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        pnlSidebar.SelectItem(currentRoute); // trả highlight về mục đang xem
+        pnlSidebar.SelectItem(currentRoute);
     }
 
     private void ShowChangePasswordDialog()
     {
+        if (!EnsureSession()) return;
+        if (!AuthorizationService.HasPermission(Permission.ChangeOwnPassword)) { DenyAccess(); return; }
         using var dialog = new ChangePasswordDialog();
         dialog.ShowDialog(this);
     }
@@ -111,7 +105,6 @@ public partial class MainDashboardForm : Form
         DialogResult answer = MessageBox.Show(this, "Bạn có chắc chắn muốn đăng xuất?", "Đăng xuất",
             MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer != DialogResult.Yes) return;
-
         AppSession.SignOut();
         LogoutRequested = true;
         Close();
