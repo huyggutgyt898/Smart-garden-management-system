@@ -1,0 +1,20 @@
+## .NET / Visual Studio / VS Code
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.userosscache
+*.sln.docstates
+[Dd]ebug/
+[Rr]elease/
+
+## Bí mật cục bộ - KHÔNG commit
+.env
+*.local.json
+appsettings.local.json
