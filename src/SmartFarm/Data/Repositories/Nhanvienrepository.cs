@@ -1,0 +1,728 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+using SmartFarm.Core.Common;
+using SmartFarm.Core.Enums;
+using SmartFarm.Features.Auth.Models;
+using SmartFarm.Features.Garden.Models;
+
+namespace SmartFarm.Data.Repositories;
+
+/// <summary>
+/// Dữ liệu quản trị nhân viên trên public."NguoiDung"; không thay thế UserRepository của Auth.
+/// Service truyền actingUserId lấy từ phiên đăng nhập, không lấy vai trò/quyền từ UI.
+/// Không đọc hash ra DTO, không đổi mật khẩu hoặc viết lại nghiệp vụ phân công.
+/// Lỗi kết nối/SQL được ném về Service; chỉ lỗi nghiệp vụ ghi trả EmployeeWriteResult.
+/// </summary>
+public sealed class NhanVienRepository
+{
+    private readonly UserRepository users;
+
+    private const string EmployeeColumns = @"
+        u.""NguoiDungID"", u.""HoTen"", u.""TenDangNhap"", u.""Email"",
+        u.""SoDienThoai"", u.""VaiTro""::text AS ""VaiTro"", u.""TrangThai"",
+        u.""NhaKinhID"", g.""TenNhaKinh""";
+
+    private const string EmployeeFrom = @"
+        FROM public.""NguoiDung"" AS u
+        LEFT JOIN public.""NhaKinh"" AS g ON g.""NhaKinhID"" = u.""NhaKinhID""";
+
+    private const string EmployeeFilter = @"
+        WHERE (@keyword IS NULL
+               OR u.""HoTen"" ILIKE @keyword OR u.""TenDangNhap"" ILIKE @keyword
+               OR u.""Email"" ILIKE @keyword OR u.""SoDienThoai"" ILIKE @keyword
+               OR g.""TenNhaKinh"" ILIKE @keyword)
+          AND (@roles IS NULL OR u.""VaiTro""::text = ANY(@roles))
+          AND (@active IS NULL OR u.""TrangThai"" = @active)
+          AND (@greenhouseId IS NULL OR u.""NhaKinhID"" = @greenhouseId
+               OR EXISTS (SELECT 1 FROM public.""NhaKinh"" AS managed
+                          WHERE managed.""NhaKinhID"" = @greenhouseId
+                            AND managed.""AdminID"" = u.""NguoiDungID""))
+          AND (@assigned IS NULL
+               OR (u.""VaiTro""::text = ANY(@technicianRoles)
+                   AND (u.""NhaKinhID"" IS NOT NULL) = @assigned))";
+
+    public NhanVienRepository() : this(new UserRepository()) { }
+
+    public NhanVienRepository(UserRepository users)
+    {
+        this.users = users ?? throw new ArgumentNullException(nameof(users));
+    }
+
+    /// <summary>
+    /// Danh sách và tổng số dùng cùng snapshot. DaPhanCong chỉ lọc KTV;
+    /// NhaKinhID cũng xét quan hệ NhaKinh.AdminID cho người quản lý.
+    /// Tên nhà kính trên dòng vẫn là quan hệ NguoiDung.NhaKinhID.
+    /// </summary>
+    public async Task<EmployeePage> GetEmployeePageAsync(
+        int actingUserId, EmployeeQuery query, CancellationToken cancellationToken = default)
+    {
+        ValidateId(actingUserId, nameof(actingUserId));
+        ValidateQuery(query);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+
+        string[]? roles = query.VaiTro.HasValue
+            ? await GetRoleLabelsAsync(connection, transaction, query.VaiTro.Value, cancellationToken).ConfigureAwait(false)
+            : null;
+        string[] technicianRoles = query.DaPhanCong.HasValue
+            ? await GetRoleLabelsAsync(connection, transaction, RoleEnum.Technician, cancellationToken).ConfigureAwait(false)
+            : Array.Empty<string>();
+        long total;
+        await using (var count = new NpgsqlCommand("SELECT COUNT(*)" + EmployeeFrom + EmployeeFilter + ";", connection, transaction))
+        {
+            AddFilterParameters(count, query, roles, technicianRoles);
+            object? value = await count.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            total = value is long number ? number : throw new InvalidOperationException("Database không trả về tổng số nhân viên hợp lệ.");
+        }
+
+        var items = new List<EmployeeListItem>();
+        string sql = "SELECT " + EmployeeColumns + EmployeeFrom + EmployeeFilter + @"
+            ORDER BY u.""HoTen"", u.""NguoiDungID""
+            LIMIT @limit OFFSET @offset;";
+        await using (var command = new NpgsqlCommand(sql, connection, transaction))
+        {
+            AddFilterParameters(command, query, roles, technicianRoles);
+            AddParameter(command, "limit", NpgsqlDbType.Integer, query.PageSize);
+            AddParameter(command, "offset", NpgsqlDbType.Bigint, ((long)query.PageNumber - 1) * query.PageSize);
+            await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) items.Add(ReadEmployee(reader));
+        }
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new EmployeePage
+        {
+            Items = items.AsReadOnly(),
+            TotalCount = total,
+            PageNumber = query.PageNumber,
+            PageSize = query.PageSize
+        };
+    }
+
+    /// <summary>NULL chỉ có nghĩa nhân viên không tồn tại; lỗi truy vấn không bị đổi thành NULL.</summary>
+    public async Task<EmployeeDetail?> GetEmployeeDetailAsync(
+        int actingUserId, int employeeId, CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        EmployeeListItem? employee = await ReadEmployeeAsync(connection, transaction, employeeId, false, cancellationToken).ConfigureAwait(false);
+        if (employee is null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        IReadOnlyList<GardenDto> managed = await ReadManagedGreenhousesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false);
+        var detail = new EmployeeDetail
+        {
+            NguoiDungID = employee.NguoiDungID,
+            HoTen = employee.HoTen,
+            TenDangNhap = employee.TenDangNhap,
+            Email = employee.Email,
+            SoDienThoai = employee.SoDienThoai,
+            VaiTro = employee.VaiTro,
+            TrangThai = employee.TrangThai,
+            PhanCongNhaKinh = employee.VaiTro == RoleEnum.Technician && employee.NhaKinhID.HasValue
+                ? new TechnicianOption
+                {
+                    NguoiDungID = employee.NguoiDungID,
+                    HoTen = employee.HoTen,
+                    VaiTro = employee.VaiTro,
+                    TrangThai = employee.TrangThai,
+                    NhaKinhID = employee.NhaKinhID,
+                    TenNhaKinh = employee.TenNhaKinh
+                }
+                : null,
+            NhaKinhQuanLy = managed
+        };
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return detail;
+    }
+
+    /// <summary>Kiểm tra sơ bộ dùng đúng truy vấn LOWER của Auth; Service kiểm tra quyền trước khi gọi.</summary>
+    public Task<bool> UsernameExistsAsync(string username, CancellationToken cancellationToken = default) =>
+        users.UsernameExistsAsync(RequiredText(username, nameof(username)), cancellationToken);
+
+    /// <summary>
+    /// Không loại trừ ID: dùng UserRepository. Khi sửa: truy vấn riêng loại trừ đúng nhân viên;
+    /// kết quả kiểm tra sơ bộ không thay thế kiểm tra lại bên trong transaction ghi.
+    /// </summary>
+    public async Task<bool> EmailExistsAsync(
+        string email, int? excludeEmployeeId = null, CancellationToken cancellationToken = default)
+    {
+        email = RequiredText(email, nameof(email));
+        if (!excludeEmployeeId.HasValue)
+            return await users.EmailExistsAsync(email, cancellationToken).ConfigureAwait(false);
+        ValidateId(excludeEmployeeId.Value, nameof(excludeEmployeeId));
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        EmployeeWriteStatus status = await GetDuplicateStatusAsync(
+            connection, null, null, email, excludeEmployeeId, cancellationToken).ConfigureAwait(false);
+        return status == EmployeeWriteStatus.DuplicateEmail;
+    }
+
+    /// <summary>
+    /// Nhận hash đã được Service tạo bằng PasswordHasher, không nhận EmployeeCreateRequest chứa mật khẩu rõ.
+    /// Luôn tạo KTV (không có tham số vai trò). Không dùng InsertTechnicianAsync vì phương thức Auth đó
+    /// thiếu điện thoại/trạng thái và không nhận transaction bên ngoài.
+    /// NhaKinhID luôn NULL; gán sau bằng GardenService.
+    /// </summary>
+    public async Task<EmployeeWriteResult> CreateEmployeeAsync(
+        int actingUserId, string fullName, string username, string email, string? phone,
+        bool isActive, string passwordHash, CancellationToken cancellationToken = default)
+    {
+        ValidateId(actingUserId, nameof(actingUserId));
+        fullName = RequiredText(fullName, nameof(fullName));
+        username = RequiredText(username, nameof(username));
+        email = RequiredText(email, nameof(email));
+        phone = OptionalText(phone);
+        ValidatePasswordHash(passwordHash);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
+        EmployeeWriteStatus duplicate = await GetDuplicateStatusAsync(
+            connection, transaction, username, email, null, cancellationToken).ConfigureAwait(false);
+        if (duplicate != EmployeeWriteStatus.None) return new(duplicate);
+        string roleLabel = (await GetRoleLabelsAsync(connection, transaction, RoleEnum.Technician, cancellationToken).ConfigureAwait(false))[0];
+        const string sql = @"
+            INSERT INTO public.""NguoiDung""
+                (""HoTen"", ""TenDangNhap"", ""Email"", ""SoDienThoai"", ""VaiTro"",
+                 ""TrangThai"", ""MatKhauHash"", ""NhaKinhID"")
+            VALUES (@name, @username, @email, @phone, @role, @active, @hash, NULL)
+            RETURNING ""NguoiDungID"";";
+        try
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            AddParameter(command, "name", NpgsqlDbType.Varchar, fullName);
+            AddParameter(command, "username", NpgsqlDbType.Varchar, username);
+            AddParameter(command, "email", NpgsqlDbType.Varchar, email);
+            AddParameter(command, "phone", NpgsqlDbType.Varchar, phone);
+            AddParameter(command, "role", NpgsqlDbType.Unknown, roleLabel);
+            AddParameter(command, "active", NpgsqlDbType.Boolean, isActive);
+            AddParameter(command, "hash", NpgsqlDbType.Varchar, passwordHash);
+            object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            int id = value is int generatedId && generatedId > 0
+                ? generatedId : throw new InvalidOperationException("Database không trả về mã nhân viên mới.");
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.Success, id);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            EmployeeWriteStatus? status = await ClassifyUniqueViolationAsync(connection, exception, cancellationToken).ConfigureAwait(false);
+            if (status.HasValue) return new(status.Value);
+            throw;
+        }
+    }
+
+    /// <summary>Chỉ sửa HoTen, Email, SoDienThoai; snapshot cũ trả Conflict, không ghi đè.</summary>
+    public async Task<EmployeeWriteResult> UpdateEmployeeAsync(
+        int actingUserId, int employeeId, EmployeeUpdateRequest input, EmployeeSnapshot expected,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        ArgumentNullException.ThrowIfNull(input);
+        ValidateSnapshot(expected, employeeId);
+        string name = RequiredText(input.HoTen, nameof(input.HoTen));
+        string email = RequiredText(input.Email, nameof(input.Email));
+        string? phone = OptionalText(input.SoDienThoai);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
+        if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
+        EmployeeWriteStatus duplicate = await GetDuplicateStatusAsync(
+            connection, transaction, null, email, employeeId, cancellationToken).ConfigureAwait(false);
+        if (duplicate != EmployeeWriteStatus.None) return new(duplicate, employeeId);
+        const string sql = @"
+            UPDATE public.""NguoiDung""
+            SET ""HoTen"" = @name, ""Email"" = @email, ""SoDienThoai"" = @phone
+            WHERE ""NguoiDungID"" = @id;";
+        try
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+            AddParameter(command, "name", NpgsqlDbType.Varchar, name);
+            AddParameter(command, "email", NpgsqlDbType.Varchar, email);
+            AddParameter(command, "phone", NpgsqlDbType.Varchar, phone);
+            int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (affected != 1) return new(EmployeeWriteStatus.Conflict, employeeId);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.Success, employeeId);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            EmployeeWriteStatus? status = await ClassifyUniqueViolationAsync(connection, exception, cancellationToken).ConfigureAwait(false);
+            if (status.HasValue) return new(status.Value, employeeId);
+            throw;
+        }
+    }
+
+    /// <summary>Khóa/mở tài khoản; không gỡ phân công, không sửa lịch sử hay mật khẩu.</summary>
+    public async Task<EmployeeWriteResult> SetEmployeeActiveAsync(
+        int actingUserId, int employeeId, bool isActive, EmployeeSnapshot expected,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        ValidateSnapshot(expected, employeeId);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
+        EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
+        if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
+        if (current.TrangThai == isActive)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.Success, employeeId);
+        }
+        if (!isActive)
+        {
+            if (employeeId == actingUserId) return new(EmployeeWriteStatus.ProtectedAdmin, employeeId);
+            if (current.VaiTro == RoleEnum.Admin)
+            {
+                if (current.TrangThai &&
+                    await CountActiveAdminsAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false) == 0)
+                    return new(EmployeeWriteStatus.ProtectedAdmin, employeeId);
+                if ((await ReadManagedGreenhousesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false)).Count > 0)
+                    return new(EmployeeWriteStatus.ManagerHandoverRequired, employeeId);
+            }
+        }
+        const string sql = @"UPDATE public.""NguoiDung"" SET ""TrangThai"" = @active WHERE ""NguoiDungID"" = @id;";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "active", NpgsqlDbType.Boolean, isActive);
+        AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+        int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (affected != 1) return new(EmployeeWriteStatus.Conflict, employeeId);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new(EmployeeWriteStatus.Success, employeeId);
+    }
+
+    /// <summary>Đổi vai trò dưới cùng khóa với khóa tài khoản; không sửa phân công/lịch sử/mật khẩu.</summary>
+    public async Task<EmployeeWriteResult> ChangeEmployeeRoleAsync(
+        int actingUserId, int employeeId, RoleEnum newRole, EmployeeSnapshot expected,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        ValidateRole(newRole);
+        ValidateSnapshot(expected, employeeId);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.AssignRoles, cancellationToken).ConfigureAwait(false);
+        EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
+        if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
+        if (current.VaiTro == newRole)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.Success, employeeId);
+        }
+        if (current.VaiTro == RoleEnum.Admin)
+        {
+            if (employeeId == actingUserId || (current.TrangThai &&
+                await CountActiveAdminsAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false) == 0))
+                return new(EmployeeWriteStatus.ProtectedAdmin, employeeId);
+            if ((await ReadManagedGreenhousesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false)).Count > 0)
+                return new(EmployeeWriteStatus.ManagerHandoverRequired, employeeId);
+        }
+        // Không âm thầm xóa quan hệ phân công. Gỡ qua GardenService để kiểm tra việc dở và giữ lịch sử.
+        if (current.NhaKinhID.HasValue)
+            return new(EmployeeWriteStatus.AssignmentHandoverRequired, employeeId);
+        string roleLabel = (await GetRoleLabelsAsync(connection, transaction, newRole, cancellationToken).ConfigureAwait(false))[0];
+        await using var command = new NpgsqlCommand(
+            @"UPDATE public.""NguoiDung"" SET ""VaiTro"" = @role WHERE ""NguoiDungID"" = @id;", connection, transaction);
+        AddParameter(command, "role", NpgsqlDbType.Unknown, roleLabel);
+        AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+        if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+            return new(EmployeeWriteStatus.Conflict, employeeId);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new(EmployeeWriteStatus.Success, employeeId);
+    }
+
+    /// <summary>
+    /// Chỉ xóa KTV đã gỡ phân công và không còn bản ghi nào tham chiếu (công việc, nhật ký,
+    /// cảnh báo, yêu cầu AI, quản lý nhà kính). Có tham chiếu thì trả ReferencedData: khi đó chỉ khóa tài khoản.
+    /// Không xóa dây chuyền. Khóa ngoại của database là lớp chặn cuối cùng.
+    /// </summary>
+    public async Task<EmployeeWriteResult> DeleteEmployeeAsync(
+        int actingUserId, int employeeId, EmployeeSnapshot expected,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        ValidateSnapshot(expected, employeeId);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
+        EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
+        if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
+        if (employeeId == actingUserId || current.VaiTro != RoleEnum.Technician)
+            return new(EmployeeWriteStatus.ProtectedAdmin, employeeId);
+        if (current.NhaKinhID.HasValue)
+            return new(EmployeeWriteStatus.AssignmentHandoverRequired, employeeId);
+        if (await HasReferencesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false))
+            return new(EmployeeWriteStatus.ReferencedData, employeeId);
+        const string sql = @"DELETE FROM public.""NguoiDung"" WHERE ""NguoiDungID"" = @id;";
+        try
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
+            AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+            int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (affected != 1) return new(EmployeeWriteStatus.Conflict, employeeId);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.Success, employeeId);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            // Bản ghi tham chiếu vừa được thêm ở bảng khác sau lần kiểm tra: không xóa, chỉ báo còn dữ liệu liên quan.
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            return new(EmployeeWriteStatus.ReferencedData, employeeId);
+        }
+    }
+
+    /// <summary>
+    /// Số Admin đang hoạt động để Service xem trước. Không dùng kết quả đọc này rồi cập nhật riêng;
+    /// SetEmployeeActiveAsync tự kiểm tra lại dưới khóa trong transaction ghi.
+    /// </summary>
+    public async Task<long> CountActiveAdminsAsync(
+        int actingUserId, int? excludeEmployeeId = null, CancellationToken cancellationToken = default)
+    {
+        ValidateId(actingUserId, nameof(actingUserId));
+        if (excludeEmployeeId.HasValue) ValidateId(excludeEmployeeId.Value, nameof(excludeEmployeeId));
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
+        long count = await CountActiveAdminsAsync(connection, transaction, excludeEmployeeId, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return count;
+    }
+
+    /// <summary>Nhân viên không tồn tại ném KeyNotFoundException; danh sách rỗng nghĩa chưa quản lý nhà kính.</summary>
+    public async Task<IReadOnlyList<GardenDto>> GetManagedGreenhousesAsync(
+        int actingUserId, int employeeId, CancellationToken cancellationToken = default)
+    {
+        ValidateIds(actingUserId, employeeId);
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        await using (var exists = new NpgsqlCommand(
+            @"SELECT 1 FROM public.""NguoiDung"" WHERE ""NguoiDungID"" = @id;", connection, transaction))
+        {
+            AddParameter(exists, "id", NpgsqlDbType.Integer, employeeId);
+            if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
+                throw new KeyNotFoundException("Nhân viên không còn tồn tại.");
+        }
+        IReadOnlyList<GardenDto> items = await ReadManagedGreenhousesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return items;
+    }
+
+    private static Task<UserAssignmentInfo> RequireAccessAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int actingUserId,
+        Permission permission, CancellationToken cancellationToken) =>
+        UserRepository.RequireAccessAsync(connection, transaction, actingUserId, permission, null, cancellationToken);
+
+    private static async Task LockEmployeeWritesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        // ReadCommitted + lấy khóa TRƯỚC guard/FOR UPDATE: mỗi lệnh sau khi chờ khóa đọc dữ liệu mới.
+        // EXCLUSIVE tự xung đột, chặn INSERT/UPDATE/DELETE và FOR SHARE/UPDATE từ UserRepository/Garden.
+        // Không dùng SHARE ROW EXCLUSIVE: mode đó vẫn cho FOR SHARE/UPDATE lấy khóa dòng trước,
+        // rồi chờ khóa UPDATE, dễ tạo vòng chờ khi transaction này tiếp tục khóa dòng nhân viên.
+        // SELECT thường (Login) vẫn đọc được. Khóa bảng chỉ tồn tại đến Commit/Rollback, không đổi schema.
+        await UserRepository.LockAccountWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<EmployeeListItem?> ReadEmployeeAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int employeeId,
+        bool forUpdate, CancellationToken cancellationToken)
+    {
+        // Chỉ khóa u, không khóa phía nullable của LEFT JOIN.
+        string sql = "SELECT " + EmployeeColumns + EmployeeFrom + @" WHERE u.""NguoiDungID"" = @id"
+            + (forUpdate ? " FOR UPDATE OF u;" : ";");
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadEmployee(reader) : null;
+    }
+
+    private static EmployeeListItem ReadEmployee(NpgsqlDataReader reader)
+    {
+        string rawRole = reader.GetString(reader.GetOrdinal("VaiTro"));
+        if (!RoleMapper.TryParse(rawRole, out RoleEnum role)) throw new InvalidRoleException(rawRole);
+        return new EmployeeListItem
+        {
+            NguoiDungID = reader.GetInt32(reader.GetOrdinal("NguoiDungID")),
+            HoTen = reader.GetString(reader.GetOrdinal("HoTen")),
+            TenDangNhap = reader.GetString(reader.GetOrdinal("TenDangNhap")),
+            Email = reader.GetString(reader.GetOrdinal("Email")),
+            SoDienThoai = ReadOptionalString(reader, "SoDienThoai"),
+            VaiTro = role,
+            TrangThai = reader.GetBoolean(reader.GetOrdinal("TrangThai")),
+            NhaKinhID = reader.IsDBNull(reader.GetOrdinal("NhaKinhID")) ? null : reader.GetInt32(reader.GetOrdinal("NhaKinhID")),
+            TenNhaKinh = ReadOptionalString(reader, "TenNhaKinh")
+        };
+    }
+
+    private static async Task<IReadOnlyList<GardenDto>> ReadManagedGreenhousesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int employeeId, CancellationToken cancellationToken)
+    {
+        const string sql = @"
+            SELECT g.""NhaKinhID"", g.""TenNhaKinh"", g.""ViTri"", g.""AdminID"", u.""HoTen"" AS ""TenNguoiQuanLy""
+            FROM public.""NhaKinh"" AS g
+            JOIN public.""NguoiDung"" AS u ON u.""NguoiDungID"" = g.""AdminID""
+            WHERE g.""AdminID"" = @id ORDER BY g.""TenNhaKinh"", g.""NhaKinhID"";";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+        var items = new List<GardenDto>();
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            items.Add(new GardenDto
+            {
+                NhaKinhID = reader.GetInt32(reader.GetOrdinal("NhaKinhID")),
+                TenNhaKinh = reader.GetString(reader.GetOrdinal("TenNhaKinh")),
+                ViTri = ReadOptionalString(reader, "ViTri"),
+                AdminID = reader.GetInt32(reader.GetOrdinal("AdminID")),
+                TenNguoiQuanLy = reader.GetString(reader.GetOrdinal("TenNguoiQuanLy"))
+            });
+        }
+        return items.AsReadOnly();
+    }
+
+    private static async Task<bool> HasReferencesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int employeeId, CancellationToken cancellationToken)
+    {
+        const string sql = @"
+            SELECT EXISTS (SELECT 1 FROM public.""CongViec""
+                           WHERE ""NguoiTaoID"" = @id OR ""NguoiNhanID"" = @id OR ""NguoiDuyetID"" = @id)
+                OR EXISTS (SELECT 1 FROM public.""NhatKySinhTruong"" WHERE ""NguoiGhiID"" = @id)
+                OR EXISTS (SELECT 1 FROM public.""CanhBao"" WHERE ""NguoiXuLyID"" = @id)
+                OR EXISTS (SELECT 1 FROM public.""AIRequest"" WHERE ""NguoiDungID"" = @id)
+                OR EXISTS (SELECT 1 FROM public.""NhaKinh"" WHERE ""AdminID"" = @id);";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
+        object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return value is bool exists ? exists : throw new InvalidOperationException("Database không trả về kết quả kiểm tra tham chiếu.");
+    }
+
+    private static async Task<long> CountActiveAdminsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int? excludeEmployeeId, CancellationToken cancellationToken)
+    {
+        // RoleMapper dùng chung với Auth; không hardcode một nhãn enum duy nhất trong WHERE.
+        const string sql = @"
+            SELECT ""VaiTro""::text AS ""VaiTro"", COUNT(*) AS ""SoLuong""
+            FROM public.""NguoiDung""
+            WHERE ""TrangThai"" = TRUE AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId)
+            GROUP BY ""VaiTro"";";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "excludeId", NpgsqlDbType.Integer, excludeEmployeeId);
+        long count = 0;
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            string rawRole = reader.GetString(0);
+            if (!RoleMapper.TryParse(rawRole, out RoleEnum role)) throw new InvalidRoleException(rawRole);
+            if (role == RoleEnum.Admin) count = checked(count + reader.GetInt64(1));
+        }
+        return count;
+    }
+
+    private static async Task<EmployeeWriteStatus> GetDuplicateStatusAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, string? username,
+        string email, int? excludeEmployeeId, CancellationToken cancellationToken)
+    {
+        // Truy vấn dành cho ghi nguyên tử: cùng transaction, kiểm tra cả hai unique và loại trừ ID khi sửa.
+        // Không dùng FindByUsername/FindByEmail vì các hàm Auth đó chọn cả hash không cần thiết ở đây.
+        const string sql = @"
+            SELECT
+                EXISTS (SELECT 1 FROM public.""NguoiDung""
+                        WHERE @username IS NOT NULL AND LOWER(""TenDangNhap"") = LOWER(@username)
+                          AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId)),
+                EXISTS (SELECT 1 FROM public.""NguoiDung""
+                        WHERE LOWER(""Email"") = LOWER(@email)
+                          AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId));";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        AddParameter(command, "username", NpgsqlDbType.Varchar, username);
+        AddParameter(command, "email", NpgsqlDbType.Varchar, email);
+        AddParameter(command, "excludeId", NpgsqlDbType.Integer, excludeEmployeeId);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("Database không trả về kết quả kiểm tra trùng.");
+        return reader.GetBoolean(0) ? EmployeeWriteStatus.DuplicateUsername
+            : reader.GetBoolean(1) ? EmployeeWriteStatus.DuplicateEmail : EmployeeWriteStatus.None;
+    }
+
+    private static async Task<EmployeeWriteStatus?> ClassifyUniqueViolationAsync(
+        NpgsqlConnection connection, PostgresException exception, CancellationToken cancellationToken)
+    {
+        // Gọi SAU Rollback: không chạy truy vấn trên transaction đang aborted, không đọc/log Detail.
+        // Lấy tên cột từ catalog thay vì đoán tên constraint hoặc phân tích thông báo có dữ liệu nhập.
+        if (exception.SchemaName != "public" || exception.TableName != "NguoiDung"
+            || string.IsNullOrEmpty(exception.ConstraintName)) return null;
+        const string sql = @"
+            SELECT a.attname
+            FROM pg_catalog.pg_constraint AS c
+            CROSS JOIN LATERAL unnest(c.conkey) AS key_column(attnum)
+            JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = key_column.attnum
+            WHERE c.conrelid = 'public.""NguoiDung""'::regclass AND c.contype = 'u' AND c.conname = @constraint;";
+        await using var command = new NpgsqlCommand(sql, connection);
+        AddParameter(command, "constraint", NpgsqlDbType.Text, exception.ConstraintName);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
+        string column = reader.GetString(0);
+        if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
+        return column switch
+        {
+            "TenDangNhap" => EmployeeWriteStatus.DuplicateUsername,
+            "Email" => EmployeeWriteStatus.DuplicateEmail,
+            _ => null
+        };
+    }
+
+    private static async Task<string[]> GetRoleLabelsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, RoleEnum role, CancellationToken cancellationToken)
+    {
+        // VaiTro USER-DEFINED: dò mọi nhãn tương ứng để lọc đúng và chọn nhãn thật khi ghi.
+        const string sql = @"
+            SELECT e.enumlabel
+            FROM pg_catalog.pg_attribute AS a
+            JOIN pg_catalog.pg_enum AS e ON e.enumtypid = a.atttypid
+            WHERE a.attrelid = 'public.""NguoiDung""'::regclass
+              AND a.attname = 'VaiTro' AND NOT a.attisdropped
+            ORDER BY e.enumsortorder;";
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        var labels = new List<string>();
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            string label = reader.GetString(0);
+            if (RoleMapper.TryParse(label, out RoleEnum mapped) && mapped == role) labels.Add(label);
+        }
+        if (labels.Count == 0)
+            throw new InvalidOperationException("Kiểu VaiTro trong database không có nhãn enum phù hợp với vai trò yêu cầu.");
+        return labels.ToArray();
+    }
+
+    private static void AddFilterParameters(
+        NpgsqlCommand command, EmployeeQuery query, string[]? roles, string[] technicianRoles)
+    {
+        string? keyword = OptionalText(query.Keyword);
+        AddParameter(command, "keyword", NpgsqlDbType.Text, keyword is null ? null : "%" + EscapeLike(keyword) + "%");
+        AddParameter(command, "roles", NpgsqlDbType.Array | NpgsqlDbType.Text, roles);
+        AddParameter(command, "technicianRoles", NpgsqlDbType.Array | NpgsqlDbType.Text, technicianRoles);
+        AddParameter(command, "active", NpgsqlDbType.Boolean, query.TrangThai);
+        AddParameter(command, "greenhouseId", NpgsqlDbType.Integer, query.NhaKinhID);
+        AddParameter(command, "assigned", NpgsqlDbType.Boolean, query.DaPhanCong);
+    }
+
+    private static void AddParameter(NpgsqlCommand command, string name, NpgsqlDbType type, object? value) =>
+        command.Parameters.Add(new NpgsqlParameter(name, type) { Value = value ?? DBNull.Value });
+
+    private static string? ReadOptionalString(NpgsqlDataReader reader, string column)
+    {
+        int index = reader.GetOrdinal(column);
+        return reader.IsDBNull(index) ? null : reader.GetString(index);
+    }
+
+    private static bool MatchesSnapshot(EmployeeListItem current, EmployeeSnapshot expected) =>
+        current.NguoiDungID == expected.TaiKhoan.NguoiDungID
+        && current.VaiTro == expected.TaiKhoan.VaiTro
+        && current.TrangThai == expected.TaiKhoan.TrangThai
+        && current.NhaKinhID == expected.TaiKhoan.NhaKinhID
+        && string.Equals(current.HoTen, expected.HoTen, StringComparison.Ordinal)
+        && string.Equals(current.TenDangNhap, expected.TenDangNhap, StringComparison.Ordinal)
+        && string.Equals(current.Email, expected.Email, StringComparison.Ordinal)
+        && string.Equals(current.SoDienThoai, expected.SoDienThoai, StringComparison.Ordinal);
+
+    private static void ValidateSnapshot(EmployeeSnapshot expected, int employeeId)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        if (expected.TaiKhoan is null || expected.TaiKhoan.NguoiDungID != employeeId)
+            throw new ArgumentException("Snapshot phải thuộc đúng nhân viên đang cập nhật.", nameof(expected));
+        ValidateRole(expected.TaiKhoan.VaiTro);
+    }
+
+    private static void ValidateQuery(EmployeeQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (query.PageNumber <= 0 || query.PageSize <= 0 || query.PageSize > 200)
+            throw new ArgumentOutOfRangeException(nameof(query), "Số trang phải dương, cỡ trang từ 1 đến 200.");
+        if (query.VaiTro.HasValue) ValidateRole(query.VaiTro.Value);
+        if (query.NhaKinhID.HasValue) ValidateId(query.NhaKinhID.Value, nameof(query.NhaKinhID));
+        if (query.DaPhanCong == false && query.NhaKinhID.HasValue)
+            throw new ArgumentException("Không kết hợp chưa phân công với một nhà kính cụ thể.", nameof(query));
+        if (query.VaiTro == RoleEnum.Admin && query.DaPhanCong.HasValue)
+            throw new ArgumentException("Bộ lọc phân công KTV không áp dụng cho vai trò Admin.", nameof(query));
+    }
+
+    private static void ValidateRole(RoleEnum role)
+    {
+        if (!Enum.IsDefined(role)) throw new ArgumentOutOfRangeException(nameof(role), "Vai trò không hợp lệ.");
+    }
+
+    private static void ValidateIds(int actingUserId, int employeeId)
+    {
+        ValidateId(actingUserId, nameof(actingUserId));
+        ValidateId(employeeId, nameof(employeeId));
+    }
+
+    private static void ValidateId(int id, string name)
+    {
+        if (id <= 0) throw new ArgumentOutOfRangeException(name, "ID phải lớn hơn 0.");
+    }
+
+    private static string RequiredText(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("Trường bắt buộc không được rỗng.", name);
+        return value.Trim();
+    }
+
+    private static string? OptionalText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string EscapeLike(string value) =>
+        value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+
+    private static void ValidatePasswordHash(string? passwordHash)
+    {
+        // Kiểm tra định dạng đầu vào do PasswordHasher hiện có tạo ra; không tự băm/verify hoặc log giá trị.
+        if (string.IsNullOrEmpty(passwordHash)) throw new ArgumentException("Thiếu hash mật khẩu.", nameof(passwordHash));
+        string[] parts = passwordHash.Split('$');
+        if (parts.Length != 4 || parts[0] != "PBKDF2"
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int iterations)
+            || iterations < 10_000 || iterations > 10_000_000)
+            throw new ArgumentException("Hash phải được tạo bằng PasswordHasher hiện có.", nameof(passwordHash));
+        try
+        {
+            if (Convert.FromBase64String(parts[2]).Length != 16 || Convert.FromBase64String(parts[3]).Length != 32)
+                throw new ArgumentException("Hash phải được tạo bằng PasswordHasher hiện có.", nameof(passwordHash));
+        }
+        catch (FormatException)
+        {
+            throw new ArgumentException("Hash phải được tạo bằng PasswordHasher hiện có.", nameof(passwordHash));
+        }
+    }
+}

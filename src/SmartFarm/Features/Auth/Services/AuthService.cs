@@ -67,6 +67,14 @@ public sealed class AuthService
             if (!passwordOk)
                 return InvalidCredentials();
 
+            // PBKDF2 chạy ngoài luồng UI: trạng thái/quyền có thể đã đổi trong thời gian verify.
+            // Chỉ đọc lại dữ liệu phiên; giữ nguyên PasswordHasher và thuật toán đăng nhập hiện có.
+            user = await users.FindSessionUserByIdAsync(user.NguoiDungID, cancellationToken).ConfigureAwait(false);
+            if (user is null) return InvalidCredentials();
+            if (!user.TrangThai)
+                return Result<User>.Fail(ResultErrorKind.AccountLocked,
+                    "Tài khoản đang bị khóa. Vui lòng liên hệ quản trị viên.");
+
             // Repository đã map vai trò; kiểm tra lại để chắc chắn không có vai trò lạ lọt qua.
             if (!Enum.IsDefined(user.VaiTro))
                 return InvalidRoleResult();
@@ -102,6 +110,54 @@ public sealed class AuthService
     }
 
     /// <summary>
+    /// Dashboard kiểm tra khi điều hướng và mỗi 15 giây. Khóa, đổi vai trò hoặc đổi phân công
+    /// buộc đăng nhập lại; lỗi database trả lỗi riêng để UI tạm chặn truy cập và thử lại.
+    /// Không giữ hash và không tự nâng quyền của phiên đang mở.
+    /// </summary>
+    public async Task<Result> ValidateCurrentSessionAsync(CancellationToken cancellationToken = default)
+    {
+        User? session = AppSession.CurrentUser;
+        if (session is null)
+            return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đã kết thúc. Vui lòng đăng nhập lại.");
+        try
+        {
+            User? current = await users.FindSessionUserByIdAsync(session.NguoiDungID, cancellationToken).ConfigureAwait(false);
+            if (!ReferenceEquals(AppSession.CurrentUser, session))
+                return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đăng nhập đã thay đổi.");
+            Result? failure = current switch
+            {
+                null => Result.Failure(ResultErrorKind.Unauthorized, "Tài khoản không còn tồn tại. Vui lòng đăng nhập lại."),
+                { TrangThai: false } => Result.Failure(ResultErrorKind.AccountLocked, "Tài khoản đã bị khóa. Vui lòng đăng nhập lại."),
+                { VaiTro: RoleEnum.Technician, NhaKinhID: null } => Result.Failure(ResultErrorKind.GreenhouseNotAssigned,
+                    "Phân công nhà kính đã thay đổi. Vui lòng đăng nhập lại."),
+                _ when current.VaiTro != session.VaiTro || current.NhaKinhID != session.NhaKinhID =>
+                    Result.Failure(ResultErrorKind.Unauthorized, "Quyền hoặc phân công đã thay đổi. Vui lòng đăng nhập lại."),
+                _ => null
+            };
+            if (failure is null) return Result.Success();
+            AppSession.TrySignOut(session);
+            return failure;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (InvalidRoleException ex)
+        {
+            AppSession.TrySignOut(session);
+            Log("ValidateSession", ex);
+            return Result.Failure(ResultErrorKind.InvalidRole, "Vai trò không hợp lệ. Vui lòng đăng nhập lại.");
+        }
+        catch (Exception ex) when (IsKnownInfrastructureError(ex))
+        {
+            Log("ValidateSession", ex);
+            return MapInfrastructureError(ex);
+        }
+        catch (Exception ex)
+        {
+            Log("ValidateSession", ex);
+            return Result.Failure(ResultErrorKind.Unexpected, "Không thể kiểm tra phiên. Vui lòng thử lại.");
+        }
+    }
+
+    /// <summary>
     /// Đổi mật khẩu của CHÍNH người đang đăng nhập (lấy id từ AppSession, không nhận id từ bên ngoài).
     /// </summary>
     public async Task<Result> ChangeOwnPasswordAsync(string? currentPassword, string? newPassword,
@@ -126,6 +182,10 @@ public sealed class AuthService
 
         try
         {
+            Result validity = await ValidateCurrentSessionAsync(cancellationToken).ConfigureAwait(false);
+            if (validity.IsFailure) return validity;
+            if (!ReferenceEquals(AppSession.CurrentUser, me))
+                return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đăng nhập đã thay đổi. Vui lòng đăng nhập lại.");
             User? stored = await users.FindByIdAsync(me.NguoiDungID, cancellationToken).ConfigureAwait(false);
             if (stored is null || !stored.TrangThai)
                 return Result.Failure(ResultErrorKind.Unauthorized, "Tài khoản không còn hiệu lực. Vui lòng đăng nhập lại.");
@@ -135,6 +195,8 @@ public sealed class AuthService
                 return Result.Failure(ResultErrorKind.InvalidCredentials, "Mật khẩu hiện tại không chính xác.");
 
             string newHash = await Task.Run(() => PasswordHasher.HashPassword(newPassword), cancellationToken).ConfigureAwait(false);
+            if (!ReferenceEquals(AppSession.CurrentUser, me))
+                return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đăng nhập đã thay đổi. Vui lòng đăng nhập lại.");
             bool updated = await users.UpdatePasswordHashAsync(me.NguoiDungID, newHash, cancellationToken).ConfigureAwait(false);
 
             return updated
@@ -200,7 +262,8 @@ public sealed class AuthService
                 return Result.Failure("Email này đã được đăng ký.");
 
             string hash = await Task.Run(() => PasswordHasher.HashPassword(password), cancellationToken).ConfigureAwait(false);
-            await users.InsertTechnicianAsync(fullName, username, email, hash, cancellationToken).ConfigureAwait(false);
+            if (await users.InsertTechnicianAsync(fullName, username, email, hash, cancellationToken).ConfigureAwait(false) <= 0)
+                return Result.Failure(duplicateMessage);
 
             return Result.Success("Đăng ký thành công. Bạn có thể đăng nhập sau khi quản trị viên " +
                                   "phân công nhà kính cho tài khoản.");
@@ -217,17 +280,7 @@ public sealed class AuthService
         catch (PostgresException ex)
         {
             Log("Register", ex);
-            Debug.WriteLine("[AuthService.Register] SqlState=" + ex.SqlState + " Column=" + ex.ColumnName +
-                            " Constraint=" + ex.ConstraintName + " Detail=" + ex.Detail);
-#if DEBUG
-            // Chỉ khi chạy Debug: hiện nguyên nhân thật từ PostgreSQL để dễ sửa schema. Bản Release vẫn dùng thông báo chung.
-            return Result.Failure(ResultErrorKind.DatabaseError,
-                "Lỗi CSDL [" + ex.SqlState + "]: " + ex.MessageText +
-                (string.IsNullOrEmpty(ex.ColumnName) ? "" : " (cột " + ex.ColumnName + ")") +
-                (string.IsNullOrEmpty(ex.ConstraintName) ? "" : " (ràng buộc " + ex.ConstraintName + ")"));
-#else
             return MapInfrastructureError(ex);
-#endif
         }
         catch (Exception ex) when (IsKnownInfrastructureError(ex))
         {
@@ -285,15 +338,8 @@ public sealed class AuthService
         {
             PasswordResetOtpStore.Remove(email);
             Log("RequestPasswordReset", ex);
-#if DEBUG
-            // Chỉ khi chạy Debug: hiện lý do thật từ máy chủ mail để dễ tìm lỗi.
-            string detail = ex is SmtpException smtp ? smtp.StatusCode + ": " + smtp.Message : ex.Message;
-            if (ex.InnerException is not null) detail += " | " + ex.InnerException.Message;
-            return Result.Failure(ResultErrorKind.Unexpected, "Không gửi được email [" + detail + "]");
-#else
             return Result.Failure(ResultErrorKind.Unexpected,
                 "Không gửi được email. Vui lòng kiểm tra cấu hình SMTP hoặc thử lại sau.");
-#endif
         }
         catch (Exception ex) when (IsKnownInfrastructureError(ex))
         {
@@ -397,7 +443,8 @@ public sealed class AuthService
             "Không thể kết nối đến máy chủ dữ liệu. Vui lòng kiểm tra kết nối và thử lại.")
     };
 
-    // Chỉ ghi loại lỗi và thông điệp (không ghi mật khẩu/connection string) ra cửa sổ Debug.
+    // Message/Detail của PostgreSQL có thể chứa toàn bộ dòng và hash: chỉ log loại lỗi/mã.
     private static void Log(string operation, Exception ex) =>
-        Debug.WriteLine("[AuthService." + operation + "] " + ex.GetType().Name + ": " + ex.Message);
+        Debug.WriteLine("[AuthService." + operation + "] type=" + ex.GetType().Name
+            + "; SQLSTATE=" + (ex is PostgresException postgres ? postgres.SqlState : "-"));
 }

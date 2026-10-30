@@ -105,7 +105,7 @@ partial class LoginForm
             AutoEllipsis = true
         };
         Track(lblSubtitle);
-        fields.Controls.Add(lblSubtitle, 0, 2);  
+        fields.Controls.Add(lblSubtitle, 0, 2);
 
         var lblUsername = new Label
         {

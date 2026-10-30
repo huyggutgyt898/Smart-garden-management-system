@@ -13,7 +13,7 @@ partial class MainDashboardForm
     private Panel pnlContent = null!;
     private Label lblPageTitle = null!;
     private Label lblScope = null!;
-    protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
+    protected override void Dispose(bool disposing) { if (disposing) { ReleaseDashboardResources(); components?.Dispose(); } base.Dispose(disposing); }
 
     private void InitializeComponent()
     {
