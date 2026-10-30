@@ -1,0 +1,2 @@
+remote_host: exit=2; Rejected test target: require loopback host and database prefix smartfarm_employee_test_. No writes performed.
+wrong_database: exit=2; Rejected test target: require loopback host and database prefix smartfarm_employee_test_. No writes performed.
