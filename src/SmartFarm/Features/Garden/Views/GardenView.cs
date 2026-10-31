@@ -36,7 +36,7 @@ public partial class GardenView : UserControl
     private readonly AppButton btnAdd = new() { Text = "Thêm nhà kính", Width = 150 };
     private readonly AppButton btnEdit = new() { Text = "Cập nhật thông tin", Kind = ButtonKind.Secondary, Width = 170, Enabled = false };
     private readonly Label lblListNotice = CreateNoticeLabel();
-    private readonly DataPane listPane = new(new[] { "Mã nhà kính", "Tên nhà kính", "Vị trí", "Người quản lý" }) { Dock = DockStyle.Fill };
+    private readonly DataPane listPane = new(new[] { "Mã nhà kính", "Tên nhà kính", "Vị trí", "Người quản lý", "Nhân viên được phân công" }) { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer searchTimer = new() { Interval = 350 };
     private CancellationTokenSource? listCts;
     private int listVersion;
@@ -167,6 +167,7 @@ public partial class GardenView : UserControl
 
         lblListNotice.Margin = new Padding(0, 0, 0, 8);
         listPane.Grid.Columns[0].FillWeight = 45;
+        listPane.Grid.Columns[4].FillWeight = 150;
         listPane.Margin = Padding.Empty;
 
         layout.Controls.Add(toolbar, 0, 0);
@@ -359,7 +360,10 @@ public partial class GardenView : UserControl
                             "#" + garden.NhaKinhID, // schema chỉ có ID: hiển thị ID, không tạo mã giả
                             garden.TenNhaKinh,
                             string.IsNullOrWhiteSpace(garden.ViTri) ? "—" : garden.ViTri!,
-                            string.IsNullOrWhiteSpace(garden.TenNguoiQuanLy) ? "Chưa chỉ định" : garden.TenNguoiQuanLy!
+                            string.IsNullOrWhiteSpace(garden.TenNguoiQuanLy) ? "Chưa chỉ định" : garden.TenNguoiQuanLy!,
+                            string.IsNullOrWhiteSpace(garden.TenNhanVienDuocPhanCong)
+                                ? "Chưa phân công"
+                                : garden.TenNhanVienDuocPhanCong!
                         }, garden));
                     listPane.SetRows(rows, EmptyListMessage(keyword));
                     bool found = keepId.HasValue &&

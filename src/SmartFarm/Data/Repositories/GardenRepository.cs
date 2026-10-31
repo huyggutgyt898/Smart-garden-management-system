@@ -20,13 +20,19 @@ public class GardenRepository
 {
     private const string GardenSelect = @"
         SELECT g.""NhaKinhID"", g.""TenNhaKinh"", g.""ViTri"", g.""AdminID"",
-               m.""HoTen"" AS ""TenNguoiQuanLy""
+               m.""HoTen"" AS ""TenNguoiQuanLy"", assigned.""TenNhanVienDuocPhanCong""
         FROM public.""NhaKinh"" AS g
-        LEFT JOIN public.""NguoiDung"" AS m ON m.""NguoiDungID"" = g.""AdminID""";
+        LEFT JOIN public.""NguoiDung"" AS m ON m.""NguoiDungID"" = g.""AdminID""
+        LEFT JOIN LATERAL (
+            SELECT string_agg(employee.""HoTen"", ', ' ORDER BY employee.""HoTen"", employee.""NguoiDungID"")
+                AS ""TenNhanVienDuocPhanCong""
+            FROM public.""NguoiDung"" AS employee
+            WHERE employee.""NhaKinhID"" = g.""NhaKinhID""
+        ) AS assigned ON TRUE";
 
     public async Task<IReadOnlyList<GardenDto>> GetListAsync(
         int actingUserId, string? keyword = null, CancellationToken cancellationToken = default)
-    {
+    {   
         const string sql = GardenSelect + @"
             WHERE (@isAdmin OR g.""NhaKinhID"" = @scopeGid)
               AND (@keyword IS NULL OR g.""TenNhaKinh"" ILIKE @keyword OR g.""ViTri"" ILIKE @keyword)
@@ -559,13 +565,15 @@ public class GardenRepository
         int locationOrdinal = reader.GetOrdinal("ViTri");
         int managerOrdinal = reader.GetOrdinal("AdminID");
         int managerNameOrdinal = reader.GetOrdinal("TenNguoiQuanLy");
+        int assignedStaffOrdinal = reader.GetOrdinal("TenNhanVienDuocPhanCong");
         return new GardenDto
         {
             NhaKinhID = reader.GetInt32(reader.GetOrdinal("NhaKinhID")),
             TenNhaKinh = reader.GetString(reader.GetOrdinal("TenNhaKinh")),
             ViTri = reader.IsDBNull(locationOrdinal) ? null : reader.GetString(locationOrdinal),
             AdminID = reader.IsDBNull(managerOrdinal) ? null : reader.GetInt32(managerOrdinal),
-            TenNguoiQuanLy = reader.IsDBNull(managerNameOrdinal) ? null : reader.GetString(managerNameOrdinal)
+            TenNguoiQuanLy = reader.IsDBNull(managerNameOrdinal) ? null : reader.GetString(managerNameOrdinal),
+            TenNhanVienDuocPhanCong = reader.IsDBNull(assignedStaffOrdinal) ? null : reader.GetString(assignedStaffOrdinal)
         };
     }
 

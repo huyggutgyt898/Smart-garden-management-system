@@ -11,6 +11,7 @@ public sealed record GardenDto
     public string? ViTri { get; init; }
     public int? AdminID { get; init; }
     public string? TenNguoiQuanLy { get; init; }
+    public string? TenNhanVienDuocPhanCong { get; init; }
 }
 
 /// <summary>Chỉ chứa các cột được phép ghi; mã nhà kính do database sinh.</summary>
