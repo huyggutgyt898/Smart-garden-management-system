@@ -16,12 +16,11 @@ public static class DbConnection
 {
     public const string ConnectionStringVariable = "SMARTFARM_DB_CONNECTION";
 
-    // Cấu hình mặc định (Supabase pooler). CHÚ Ý: mật khẩu nằm trong source/exe, ai có file đều đọc được.
-    // KHÔNG đưa file này lên Git công khai. Đổi mật khẩu trên Supabase thì phải sửa lại ở đây.
-    private const string DefaultHost = "aws-0-ap-southeast-1.pooler.supabase.com";
+    // Cấu hình mặc định (Supabase pooler).
+    private const string DefaultHost = "aws-1-ap-southeast-2.pooler.supabase.com";
     private const int DefaultPort = 5432;
     private const string DefaultDatabase = "postgres";
-    private const string DefaultUsername = "postgres.fgdvrvxqxjcdowffhtyc";
+    private const string DefaultUsername = "postgres.hnwcwzxmhuaevypkaunk";
     private const string DefaultPassword = "_wYBBjx#%-75#mL";
 
     private static readonly object Sync = new();

@@ -1,23 +1,15 @@
 using System;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace SmartFarm.Core.Common;
 
 /// <summary>
 /// Băm mật khẩu bằng PBKDF2-HMAC-SHA256 (API tích hợp của .NET, không cần thư viện ngoài).
 /// Định dạng lưu trong cột MatKhauHash:  PBKDF2$&lt;iterations&gt;$&lt;salt-base64&gt;$&lt;hash-base64&gt;
-/// Cột không đúng định dạng hash => bị coi là mật khẩu thô và so sánh trực tiếp, NẾU AllowPlaintextPasswords = true.
-/// Đặt AllowPlaintextPasswords = false để quay lại chế độ chỉ chấp nhận hash (an toàn).
+/// Cột không đúng định dạng hash => bị từ chối. Mật khẩu chỉ được lưu dưới dạng PBKDF2.
 /// </summary>
 public static class PasswordHasher
 {
-    /// <summary>
-    /// TẠM THỜI cho giai đoạn thử nghiệm: cho phép cột MatKhauHash chứa mật khẩu thô (ví dụ "kiet12345@").
-    /// Ai đọc được database đều thấy mật khẩu. Đặt thành false trước khi nộp bài / triển khai thật.
-    /// </summary>
-    public const bool AllowPlaintextPasswords = true;
-
     private const string Marker = "PBKDF2";
     private const int SaltSize = 16;          // 128 bit
     private const int KeySize = 32;           // 256 bit
@@ -40,11 +32,7 @@ public static class PasswordHasher
     {
         if (password is null || string.IsNullOrEmpty(storedHash)) return false;
         if (!TryParse(storedHash, out int iterations, out byte[] salt, out byte[] expected))
-        {
-            // Không đúng định dạng hash => coi cột là mật khẩu thô (chỉ khi cho phép, xem AllowPlaintextPasswords).
-            return AllowPlaintextPasswords && CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(password), Encoding.UTF8.GetBytes(storedHash));
-        }
+            return false;
 
         byte[] actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, Algorithm, expected.Length);
         return CryptographicOperations.FixedTimeEquals(actual, expected);

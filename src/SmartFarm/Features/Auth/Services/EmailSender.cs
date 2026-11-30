@@ -14,13 +14,10 @@ namespace SmartFarm.Features.Auth.Services;
 internal static class EmailSender
 {
     // ===== CẤU HÌNH MẶC ĐỊNH NHÚNG TRONG CODE (dùng khi máy không có biến môi trường) =====
-    // Điền Gmail người gửi và Mật khẩu ứng dụng 16 ký tự (https://myaccount.google.com/apppasswords).
-    // CHÚ Ý: mật khẩu nằm trong source/exe, ai có file đều đọc được -> dùng Gmail riêng chỉ để gửi thư,
-    // KHÔNG đưa file này lên Git công khai. Để trống ("") nếu muốn chỉ dùng biến môi trường.
     private const string DefaultHost = "smtp.gmail.com";
     private const string DefaultPort = "587";
-    private const string DefaultUser = "thanhnhayvn@gmail.com";      // ví dụ: "smartfarm.demo@gmail.com"
-    private const string DefaultPassword = "xtnsayvtazqcmvlj";  // ví dụ: "abcdefghijklmnop" (không có dấu cách)
+    private const string DefaultUser = "thanhnhayvn@gmail.com";
+    private const string DefaultPassword = "xtnsayvtazqcmvlj";
 
     public static bool IsConfigured =>
         Read("SMARTFARM_SMTP_HOST") is not null && Read("SMARTFARM_SMTP_USER") is not null && Read("SMARTFARM_SMTP_PASSWORD") is not null;
