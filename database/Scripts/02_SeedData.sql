@@ -1,0 +1,2 @@
+-- 02_SeedData.sql
+-- Script seed data cho SmartFarm. Nội dung sẽ được team bổ sung.

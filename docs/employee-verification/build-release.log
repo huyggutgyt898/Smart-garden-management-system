@@ -1,0 +1,10 @@
+/workspace/scratch/738783a10d5f/work/SmartFarm/SmartFarm/src/SmartFarm/UI/Controls/AppDataGridView.cs(58,17): warning CS8602: Dereference of a possibly null reference. [/workspace/scratch/738783a10d5f/work/SmartFarm/SmartFarm/src/SmartFarm/SmartFarm.csproj]
+  SmartFarm -> /workspace/scratch/738783a10d5f/work/SmartFarm/SmartFarm/src/SmartFarm/bin/Release/net10.0-windows/SmartFarm.dll
+
+Build succeeded.
+
+/workspace/scratch/738783a10d5f/work/SmartFarm/SmartFarm/src/SmartFarm/UI/Controls/AppDataGridView.cs(58,17): warning CS8602: Dereference of a possibly null reference. [/workspace/scratch/738783a10d5f/work/SmartFarm/SmartFarm/src/SmartFarm/SmartFarm.csproj]
+    1 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.44

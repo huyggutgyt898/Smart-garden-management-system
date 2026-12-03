@@ -1,0 +1,1 @@
+Set SMARTFARM_TEST_DB_CONNECTION to an empty disposable local smartfarm_employee_test_* database. No writes performed.

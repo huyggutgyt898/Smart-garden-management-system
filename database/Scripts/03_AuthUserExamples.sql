@@ -1,0 +1,27 @@
+-- =====================================================================
+-- MẪU ĐỂ THAM KHẢO - KHÔNG TỰ ĐỘNG CHẠY, KHÔNG THAY ĐỔI SCHEMA.
+-- Ứng dụng SmartFarm không bao giờ CREATE/ALTER/DROP bảng khi chạy.
+--
+-- 1) Sinh hash mật khẩu (dùng đúng PasswordHasher của ứng dụng):
+--      dotnet run --project tools/HashPassword
+--    Kết quả có dạng:  PBKDF2$600000$<salt-base64>$<hash-base64>
+--
+-- 2) Đặt/đổi mật khẩu cho một tài khoản đã có:
+--      UPDATE public.nguoi_dung
+--      SET mat_khau_hash = '<chuỗi hash ở bước 1>'
+--      WHERE ten_dang_nhap = '<tên đăng nhập>';
+--
+-- 3) Tạo tài khoản kỹ thuật viên mới:
+--      INSERT INTO public.nguoi_dung
+--          (ho_va_ten, ten_dang_nhap, mat_khau_hash, email, vai_tro, ma_nha_kinh, trang_thai)
+--      VALUES
+--          ('<Họ tên>', '<tên đăng nhập>', '<chuỗi hash>', '<email>', 'ky_thuat_vien', NULL, 'hoat_dong');
+--    Kỹ thuật viên có ma_nha_kinh NULL cho tới khi được quản trị viên phân công nhà kính.
+--
+-- 4) Xem định nghĩa cột user trong schema:
+--      SELECT column_name, data_type, udt_name, is_nullable
+--      FROM information_schema.columns
+--      WHERE table_schema = 'public' AND table_name = 'nguoi_dung'
+--      ORDER BY ordinal_position;
+--    Ứng dụng chấp nhận các nhãn: Admin, Technician, KTV, KyThuatVien (không phân biệt hoa thường).
+-- =====================================================================
