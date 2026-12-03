@@ -35,15 +35,14 @@ Bản cũ từng hard-code thông tin xác thực Supabase và SMTP. Các giá t
 - Lỗi DB/timeout/thiếu cấu hình: thông báo tiếng Việt thân thiện, log kỹ thuật qua `Debug.WriteLine`, không lộ connection string.
 - Đăng xuất: xác nhận → `AppSession.SignOut()` → đóng Dashboard → quay lại LoginForm (xóa ô nhập).
 
-## Cấu hình `SMARTFARM_DB_CONNECTION`
+## Cấu hình kết nối Supabase
+Host, port, database và username của dự án hiện nằm trong `Data/DbConnection.cs`. Lấy database password trong Supabase Dashboard, rồi đặt thành biến môi trường `SMARTFARM_DB_PASSWORD`. Ứng dụng sẽ ghép password với các thông tin kết nối đó. Không lưu password trong mã nguồn.
+
+Nếu muốn cấu hình connection string đầy đủ từ Supabase Dashboard → **Connect** → **Session pooler**, đặt biến `SMARTFARM_DB_CONNECTION` theo định dạng Npgsql dưới đây (không dán URI `postgresql://...` trực tiếp); biến này được ưu tiên hơn `SMARTFARM_DB_PASSWORD`:
 ```
-Host=aws-0-ap-southeast-1.pooler.supabase.com;Port=5432;Database=postgres;Username=postgres.<project-ref>;Password=<mật-khẩu-MỚI>;SSL Mode=Require
+Host=<POOLER-HOST>;Port=5432;Database=postgres;Username=<USERNAME>;Password=<DATABASE-PASSWORD>;SSL Mode=Require
 ```
-Đặt biến môi trường (PowerShell), sau đó **khởi động lại Visual Studio** để nó nhận biến mới:
-```
-setx SMARTFARM_DB_CONNECTION "Host=...;Port=5432;Database=postgres;Username=...;Password=...;SSL Mode=Require"
-```
-Hoặc trong Visual Studio: *Project → Properties → Debug → Open debug launch profiles UI → Environment variables*. (Đừng commit file `launchSettings.json` có password.) Nếu mật khẩu chứa ký tự đặc biệt như `;` hoặc `=`, bọc bằng dấu nháy kép trong connection string. Nên dùng cổng **5432** (session pooler).
+Đặt biến trong môi trường User của Windows hoặc cấu hình chạy riêng trên máy, sau đó khởi động lại ứng dụng/Visual Studio. Không đưa password hoặc connection string vào SQL script, mã nguồn hoặc tệp cấu hình được commit.
 
 ## Định dạng hash mật khẩu (cột `MatKhauHash`)
 `PBKDF2$<iterations>$<salt-base64>$<hash-base64>` – PBKDF2-HMAC-SHA256, 600.000 vòng, salt 16 byte, hash 32 byte; so sánh bằng `CryptographicOperations.FixedTimeEquals`. Khi xác thực, số vòng đọc từ chuỗi đã lưu (chấp nhận 10.000–10.000.000).

@@ -421,7 +421,8 @@ public sealed class AuthService
     private static Result MapInfrastructureError(Exception ex) => ex switch
     {
         DatabaseConfigurationException => Result.Failure(ResultErrorKind.Configuration,
-            "Ứng dụng chưa được cấu hình kết nối dữ liệu. Vui lòng liên hệ quản trị hệ thống."),
+            "Chưa cấu hình kết nối Supabase. Hãy lấy thông tin tại Supabase Dashboard > Connect, " +
+            "đặt SMARTFARM_DB_PASSWORD hoặc SMARTFARM_DB_CONNECTION rồi khởi động lại ứng dụng."),
         PostgresException => Result.Failure(ResultErrorKind.DatabaseError,
             "Máy chủ dữ liệu trả về lỗi. Vui lòng thử lại sau hoặc liên hệ quản trị hệ thống."),
         _ => Result.Failure(ResultErrorKind.DatabaseUnavailable,

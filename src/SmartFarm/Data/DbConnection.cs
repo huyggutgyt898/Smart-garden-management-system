@@ -14,6 +14,14 @@ namespace SmartFarm.Data;
 public static class DbConnection
 {
     public const string ConnectionStringVariable = "SMARTFARM_DB_CONNECTION";
+    public const string PasswordVariable = "_wYBBjx#%-75#mL";
+
+    private const string SupabaseHost = "aws-1-ap-northeast-1.pooler.supabase.com";
+    private const int SupabasePort = 5432;
+    private const string SupabaseDatabase = "postgres";
+    private const string SupabaseUsername = "postgres.kuyhcmtoacnitasmsvst";
+
+    // Hoặc đặt SMARTFARM_DB_CONNECTION đầy đủ để ghi đè cấu hình Supabase mặc định bên trên.
 
     private static readonly object Sync = new();
     private static NpgsqlDataSource? dataSource;
@@ -84,6 +92,27 @@ public static class DbConnection
 
     private static string? ReadConnectionString()
     {
+        string? configuredConnectionString = ReadEnvironmentVariable(ConnectionStringVariable);
+        if (!string.IsNullOrWhiteSpace(configuredConnectionString))
+            return configuredConnectionString;
+
+        string? password = ReadEnvironmentVariable(PasswordVariable);
+        if (string.IsNullOrWhiteSpace(password))
+            return null;
+
+        return new NpgsqlConnectionStringBuilder
+        {
+            Host = SupabaseHost,
+            Port = SupabasePort,
+            Database = SupabaseDatabase,
+            Username = SupabaseUsername,
+            Password = password,
+            SslMode = SslMode.Require
+        }.ConnectionString;
+    }
+
+    private static string? ReadEnvironmentVariable(string name)
+    {
         // Visual Studio/terminal mở trước khi đặt biến sẽ không thấy biến ở mức Process,
         // nên đọc thêm từ mức User và Machine.
         foreach (EnvironmentVariableTarget target in new[]
@@ -93,7 +122,7 @@ public static class DbConnection
                      EnvironmentVariableTarget.Machine
                  })
         {
-            string? value = Environment.GetEnvironmentVariable(ConnectionStringVariable, target);
+            string? value = Environment.GetEnvironmentVariable(name, target);
             if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
         }
 
