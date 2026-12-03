@@ -30,6 +30,8 @@ public partial class LoginForm : Form
     {
         InitializeComponent();
         btnLogin.Click += OnLoginClick;
+        btnTogglePasswordVisibility.Click += (_, _) =>
+            SetPasswordVisibility(txtPassword.UseSystemPasswordChar);
         lnkForgotPassword.LinkClicked += (_, _) => OpenAuthForm(ForgotPasswordFormTypeName, "Quên mật khẩu");
         lnkRegister.LinkClicked += (_, _) => OpenAuthForm(RegisterFormTypeName, "Đăng ký");
         AcceptButton = btnLogin;
@@ -111,6 +113,7 @@ public partial class LoginForm : Form
     {
         ShowStatus(string.Empty, isError: false); // xóa dòng "Đang đăng nhập..."
         txtPassword.Clear();
+        SetPasswordVisibility(false);
 
         // Thông điệp lấy nguyên từ AuthService (Result.Message).
         // Lỗi hệ thống (cấu hình, database, bất ngờ) dùng biểu tượng lỗi; còn lại là cảnh báo.
@@ -130,9 +133,20 @@ public partial class LoginForm : Form
         btnLogin.Enabled = !busy;
         txtUsername.Enabled = !busy;
         txtPassword.Enabled = !busy;
+        btnTogglePasswordVisibility.Enabled = !busy;
         lnkForgotPassword.Enabled = !busy;
         lnkRegister.Enabled = !busy;
         UseWaitCursor = busy;
+    }
+
+    private void SetPasswordVisibility(bool visible)
+    {
+        int selectionStart = txtPassword.SelectionStart;
+        int selectionLength = txtPassword.SelectionLength;
+        txtPassword.UseSystemPasswordChar = !visible;
+        btnTogglePasswordVisibility.SetPasswordVisible(visible);
+        txtPassword.SelectionStart = Math.Min(selectionStart, txtPassword.TextLength);
+        txtPassword.SelectionLength = Math.Min(selectionLength, txtPassword.TextLength - txtPassword.SelectionStart);
     }
 
     private void ShowStatus(string message, bool isError)
@@ -182,6 +196,7 @@ public partial class LoginForm : Form
     {
         txtUsername.Clear();
         txtPassword.Clear();
+        SetPasswordVisibility(false);
         ShowStatus(string.Empty, isError: false);
         Show();
         Activate();
@@ -215,5 +230,55 @@ public partial class LoginForm : Form
         }
 
         if (!IsDisposed) txtUsername.Focus();
+    }
+}
+
+internal sealed class PasswordVisibilityButton : Button
+{
+    public bool IsPasswordVisible { get; private set; }
+
+    public PasswordVisibilityButton()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = AppColors.Card;
+        ForeColor = AppColors.TextMuted;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        AccessibleRole = AccessibleRole.PushButton;
+        SetPasswordVisible(false);
+        MouseEnter += (_, _) => ForeColor = AppColors.TextPrimary;
+        MouseLeave += (_, _) => ForeColor = AppColors.TextMuted;
+    }
+
+    public void SetPasswordVisible(bool visible)
+    {
+        IsPasswordVisible = visible;
+        AccessibleName = visible ? "Ẩn mật khẩu" : "Hiện mật khẩu";
+        AccessibleDescription = visible
+            ? "Ẩn nội dung mật khẩu đang hiển thị."
+            : "Hiển thị nội dung mật khẩu.";
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+        float centerX = ClientSize.Width / 2f;
+        float centerY = ClientSize.Height / 2f;
+        float left = centerX - 9;
+        float right = centerX + 9;
+        using var pen = new Pen(ForeColor, 1.5f);
+        using var pupil = new SolidBrush(ForeColor);
+        using var eye = new System.Drawing.Drawing2D.GraphicsPath();
+        eye.AddBezier(left, centerY, centerX - 5, centerY - 6, centerX + 5, centerY - 6, right, centerY);
+        eye.AddBezier(right, centerY, centerX + 5, centerY + 6, centerX - 5, centerY + 6, left, centerY);
+        e.Graphics.DrawPath(pen, eye);
+        e.Graphics.FillEllipse(pupil, centerX - 2, centerY - 2, 4, 4);
+
+        if (IsPasswordVisible)
+            e.Graphics.DrawLine(pen, left + 1, centerY + 7, right - 1, centerY - 7);
     }
 }

@@ -15,6 +15,34 @@ void Throws<T>(Action action, string name) where T : Exception
     throw new InvalidOperationException("FAIL: " + name);
 }
 
+Check(RoleMapper.TryParse("admin", out RoleEnum adminRole) && adminRole == RoleEnum.Admin,
+    "Database admin role is accepted");
+Check(RoleMapper.TryParse("KTV", out RoleEnum technicianRole) && technicianRole == RoleEnum.Technician,
+    "Database KTV role is accepted");
+Check(!RoleMapper.TryParse("Technician", out _), "Legacy Technician role is rejected");
+Check(!RoleMapper.TryParse("ky_thuat_vien", out _), "Specification role ky_thuat_vien is rejected");
+Check(!RoleMapper.TryParse("quan_ly", out _), "Manager role is rejected");
+Check(!RoleMapper.TryParse("nhan_vien", out _), "Employee role is rejected");
+
+const string samplePassword = "sample-password-123";
+string pbkdf2Hash = PasswordHasher.HashPassword(samplePassword);
+Check(PasswordHasher.VerifyPassword(samplePassword, pbkdf2Hash), "PBKDF2 password is accepted");
+Check(!PasswordHasher.VerifyPassword("wrong-password", pbkdf2Hash), "PBKDF2 rejects an incorrect password");
+Check(!PasswordHasher.NeedsRehash(pbkdf2Hash), "PBKDF2 password does not need migration");
+
+string bcryptHash = BCrypt.Net.BCrypt.HashPassword(samplePassword, workFactor: 4);
+Check(PasswordHasher.VerifyPassword(samplePassword, bcryptHash), "BCrypt password is accepted");
+Check(!PasswordHasher.VerifyPassword("wrong-password", bcryptHash), "BCrypt rejects an incorrect password");
+Check(!PasswordHasher.NeedsRehash(bcryptHash), "BCrypt password does not need migration");
+
+Check(PasswordHasher.VerifyPassword("legacy-password", "legacy-password"),
+    "Legacy plain-text password can authenticate for migration");
+Check(!PasswordHasher.VerifyPassword("wrong-password", "legacy-password"),
+    "Legacy plain-text password rejects an incorrect password");
+Check(PasswordHasher.NeedsRehash("legacy-password"), "Legacy plain-text password needs migration");
+Check(!PasswordHasher.VerifyPassword("$2b$bad", "$2b$bad"),
+    "Malformed encoded password is not treated as plain text");
+
 // Dữ liệu kiểm tra trong bộ nhớ, không tạo tài khoản hoặc kết nối database.
 User MakeUser(RoleEnum role, int? greenhouse = null, bool active = true) => new()
 {
@@ -77,4 +105,4 @@ AppSession.SignIn(admin);
 AppSession.SignOut();
 Check(!AppSession.IsAuthenticated && !AuthorizationService.CanAccess(AppRoutes.Dashboard), "Sign-out revokes route access");
 
-Console.WriteLine($"PASS: {passed} authorization/session checks. No database access.");
+Console.WriteLine($"PASS: {passed} application checks (authorization/session/password). No database access.");

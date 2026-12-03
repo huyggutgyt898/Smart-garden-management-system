@@ -15,7 +15,7 @@
 --      INSERT INTO public.nguoi_dung
 --          (ho_va_ten, ten_dang_nhap, mat_khau_hash, email, vai_tro, ma_nha_kinh, trang_thai)
 --      VALUES
---          ('<Họ tên>', '<tên đăng nhập>', '<chuỗi hash>', '<email>', 'ky_thuat_vien', NULL, 'hoat_dong');
+--          ('<Họ tên>', '<tên đăng nhập>', '<chuỗi hash>', '<email>', 'ktv', NULL, 'hoat_dong');
 --    Kỹ thuật viên có ma_nha_kinh NULL cho tới khi được quản trị viên phân công nhà kính.
 --
 -- 4) Xem định nghĩa cột user trong schema:
@@ -23,5 +23,5 @@
 --      FROM information_schema.columns
 --      WHERE table_schema = 'public' AND table_name = 'nguoi_dung'
 --      ORDER BY ordinal_position;
---    Ứng dụng chấp nhận các nhãn: Admin, Technician, KTV, KyThuatVien (không phân biệt hoa thường).
+--    Hệ thống chỉ chấp nhận hai vai_tro: 'admin' và 'ktv' (không phân biệt hoa thường).
 -- =====================================================================

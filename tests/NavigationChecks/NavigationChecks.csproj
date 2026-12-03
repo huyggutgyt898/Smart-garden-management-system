@@ -9,8 +9,10 @@
     <Compile Include="../../src/SmartFarm/Core/Common/AppRoutes.cs" Link="AppRoutes.cs" />
     <Compile Include="../../src/SmartFarm/Core/Common/AuthorizationService.cs" Link="AuthorizationService.cs" />
     <Compile Include="../../src/SmartFarm/Core/Common/AppSession.cs" Link="AppSession.cs" />
+    <Compile Include="../../src/SmartFarm/Core/Common/PasswordHasher.cs" Link="PasswordHasher.cs" />
     <Compile Include="../../src/SmartFarm/Core/Enums/RoleEnum.cs" Link="RoleEnum.cs" />
     <Compile Include="../../src/SmartFarm/Core/Enums/RoleMapper.cs" Link="RoleMapper.cs" />
     <Compile Include="../../src/SmartFarm/Features/Auth/Models/User.cs" Link="User.cs" />
+    <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
   </ItemGroup>
 </Project>

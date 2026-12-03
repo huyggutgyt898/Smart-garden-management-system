@@ -14,7 +14,7 @@ namespace SmartFarm.Data;
 public static class DbConnection
 {
     public const string ConnectionStringVariable = "SMARTFARM_DB_CONNECTION";
-    public const string PasswordVariable = "_wYBBjx#%-75#mL";
+    public const string PasswordVariable = "SMARTFARM_DB_PASSWORD";
 
     private const string SupabaseHost = "aws-1-ap-northeast-1.pooler.supabase.com";
     private const int SupabasePort = 5432;

@@ -4,7 +4,7 @@ using System.Text;
 namespace SmartFarm.Core.Enums;
 
 /// <summary>
-/// Chuyển đổi vai trò giữa chuỗi trong PostgreSQL (VaiTro::text) và RoleEnum.
+/// Chuyển đổi hai vai trò database admin/ktv sang RoleEnum.
 /// Giá trị không nhận diện được luôn thất bại (TryParse trả về false) - không bao giờ mặc định thành Admin.
 /// </summary>
 public static class RoleMapper
@@ -22,9 +22,7 @@ public static class RoleMapper
             case "admin":
                 role = RoleEnum.Admin;
                 return true;
-            case "technician":
             case "ktv":
-            case "kythuatvien":
                 role = RoleEnum.Technician;
                 return true;
             default:
@@ -39,7 +37,7 @@ public static class RoleMapper
         _ => "Không xác định"
     };
 
-    // "Kỹ thuật viên", "ky_thuat_vien", "KTV " ... -> "kythuatvien", "ktv"
+    // Normalize casing, accents, and separators; only the normalized values admin and ktv are accepted.
     private static string Normalize(string value)
     {
         string decomposed = value.Trim().ToLowerInvariant().Replace('đ', 'd').Normalize(NormalizationForm.FormD);

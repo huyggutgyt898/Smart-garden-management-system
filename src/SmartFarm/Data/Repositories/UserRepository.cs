@@ -24,7 +24,7 @@ public class UserRepository
         ma_nha_kinh AS ""NhaKinhID"",
         (trang_thai = 'hoat_dong') AS ""TrangThai""";
 
-    /// <exception cref="InvalidRoleException">role trong database không phải Admin/Technician.</exception>
+    /// <exception cref="InvalidRoleException">vai_tro trong database không phải admin/ktv.</exception>
     public async Task<User?> FindByUsernameAsync(string username, CancellationToken cancellationToken = default)
     {
         const string sql = @"
@@ -41,7 +41,7 @@ public class UserRepository
         return await ReadSingleAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <exception cref="InvalidRoleException">role trong database không phải Admin/Technician.</exception>
+    /// <exception cref="InvalidRoleException">vai_tro trong database không phải admin/ktv.</exception>
     public async Task<User?> FindByIdAsync(int userId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
@@ -74,6 +74,25 @@ public class UserRepository
         return affected == 1;
     }
 
+    /// <summary>Cập nhật hash khi giá trị hiện tại chưa đổi, tránh ghi đè mật khẩu vừa được thay đổi đồng thời.</summary>
+    public async Task<bool> UpgradePasswordHashAsync(int userId, string expectedPasswordHash, string newPasswordHash,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = @"
+            UPDATE public.nguoi_dung
+            SET mat_khau_hash = @newHash
+            WHERE ma_nguoi_dung = @id AND mat_khau_hash = @expectedHash;";
+
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter("newHash", NpgsqlDbType.Varchar) { Value = newPasswordHash });
+        command.Parameters.Add(new NpgsqlParameter("expectedHash", NpgsqlDbType.Varchar) { Value = expectedPasswordHash });
+        command.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Bigint) { Value = (long)userId });
+
+        int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        return affected == 1;
+    }
+
     public async Task<bool> UsernameExistsAsync(string username, CancellationToken cancellationToken = default)
     {
         const string sql = @"SELECT EXISTS (SELECT 1 FROM public.nguoi_dung WHERE LOWER(ten_dang_nhap) = LOWER(@v));";
@@ -86,7 +105,7 @@ public class UserRepository
         return await ExistsAsync(sql, email, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <exception cref="InvalidRoleException">role trong database không phải Admin/Technician.</exception>
+    /// <exception cref="InvalidRoleException">vai_tro trong database không phải admin/ktv.</exception>
     public async Task<User?> FindByEmailAsync(string email, CancellationToken cancellationToken = default)
     {
         const string sql = @"
@@ -104,7 +123,7 @@ public class UserRepository
     }
 
     /// <summary>
-    /// Thêm tài khoản kỹ thuật viên mới (đang hoạt động, ma_nha_kinh = NULL cho tới khi admin gán nhà kính).
+    /// Thêm tài khoản KTV mới (đang hoạt động, ma_nha_kinh = NULL cho tới khi admin gán nhà kính).
     /// Trả về ma_nguoi_dung mới. Nhãn enum vai_tro được dò từ database nếu cột là enum.
     /// </summary>
     /// <exception cref="PostgresException">SqlState 23505 khi trùng tên đăng nhập/email (nếu DB có ràng buộc UNIQUE).</exception>
@@ -143,7 +162,7 @@ public class UserRepository
         return result is true;
     }
 
-    // Lấy nhãn enum thực tế của cột role mà RoleMapper hiểu là Technician (Technician / KTV / KyThuatVien...).
+    // Lấy nhãn enum thực tế của cột vai_tro mà RoleMapper nhận diện là ktv.
     private static async Task<string> ResolveTechnicianRoleLabelAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         const string sql = @"
@@ -162,8 +181,8 @@ public class UserRepository
             if (RoleMapper.TryParse(label, out RoleEnum role) && role == RoleEnum.Technician)
                 return label;
         }
-        // Cột varchar theo CSDL sử dụng nhãn vai_tro chuẩn snake_case.
-        return "ky_thuat_vien";
+        // Cột varchar theo CSDL sử dụng nhãn KTV.
+        return "ktv";
     }
 
     private static async Task<User?> ReadSingleAsync(NpgsqlCommand command, CancellationToken cancellationToken)

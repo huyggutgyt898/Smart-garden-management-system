@@ -67,6 +67,27 @@ public sealed class AuthService
             if (!passwordOk)
                 return InvalidCredentials();
 
+            if (PasswordHasher.NeedsRehash(user.MatKhauHash))
+            {
+                string upgradedHash = await Task.Run(
+                    () => PasswordHasher.HashPassword(password), cancellationToken).ConfigureAwait(false);
+                bool updated = await users.UpgradePasswordHashAsync(
+                    user.NguoiDungID, user.MatKhauHash, upgradedHash, cancellationToken).ConfigureAwait(false);
+                if (!updated)
+                {
+                    User? refreshed = await users.FindByIdAsync(user.NguoiDungID, cancellationToken).ConfigureAwait(false);
+                    if (refreshed is null || !refreshed.TrangThai)
+                        return InvalidCredentials();
+
+                    bool currentPasswordOk = await VerifyOffUiThreadAsync(
+                        password, refreshed.MatKhauHash, cancellationToken).ConfigureAwait(false);
+                    if (!currentPasswordOk)
+                        return InvalidCredentials();
+
+                    user = refreshed;
+                }
+            }
+
             // Repository đã map vai trò; kiểm tra lại để chắc chắn không có vai trò lạ lọt qua.
             if (!Enum.IsDefined(user.VaiTro))
                 return InvalidRoleResult();

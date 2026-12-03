@@ -13,6 +13,7 @@ partial class LoginForm
     private System.ComponentModel.IContainer? components = null;
     private AppTextBox txtUsername = null!, txtPassword = null!;
     private AppButton btnLogin = null!;
+    private PasswordVisibilityButton btnTogglePasswordVisibility = null!;
     private Label lblStatus = null!;
     private LinkLabel lnkForgotPassword = null!, lnkRegister = null!;
     protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
@@ -144,13 +145,46 @@ partial class LoginForm
         {
             Name = "txtPassword",
             Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None,
             UseSystemPasswordChar = true,
             PlaceholderText = "Nhập mật khẩu",
+            Margin = Padding.Empty,
+            TabIndex = 0
+        };
+        Track(txtPassword);
+
+        btnTogglePasswordVisibility = new PasswordVisibilityButton
+        {
+            Name = "btnTogglePasswordVisibility",
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            TabIndex = 1
+        };
+        var passwordContent = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            BackColor = AppColors.Card
+        };
+        passwordContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        passwordContent.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 36));
+        passwordContent.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        passwordContent.Controls.Add(txtPassword, 0, 0);
+        passwordContent.Controls.Add(btnTogglePasswordVisibility, 1, 0);
+        var passwordField = new Panel
+        {
+            Name = "passwordField",
+            Dock = DockStyle.Fill,
+            BackColor = AppColors.Border,
+            Padding = new Padding(1),
             Margin = new Padding(0, 4, 0, 3),
             TabIndex = 1
         };
-        Track(txtPassword);
-        fields.Controls.Add(txtPassword, 0, 6);
+        passwordField.Controls.Add(passwordContent);
+        fields.Controls.Add(passwordField, 0, 6);
 
         // Link "Quên mật khẩu?" căn phải, nằm ngay dưới ô mật khẩu.
         lnkForgotPassword = new LinkLabel

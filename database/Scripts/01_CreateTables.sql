@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.nguoi_dung (
     ma_nha_kinh bigint NULL,
     email varchar(255) NOT NULL,
     vai_tro varchar(30) NOT NULL
-        CHECK (vai_tro IN ('admin', 'quan_ly', 'ky_thuat_vien', 'nhan_vien')),
+        CHECK (vai_tro IN ('admin', 'ktv')),
     so_dien_thoai varchar(20) NULL,
     trang_thai varchar(20) NOT NULL DEFAULT 'hoat_dong'
         CHECK (trang_thai IN ('hoat_dong', 'tam_khoa', 'vo_hieu_hoa'))
