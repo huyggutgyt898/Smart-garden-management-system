@@ -4,7 +4,7 @@
 > Code đã được rà soát thủ công (cân bằng ngoặc, using, kiểu, nullable). Hãy mở `SmartFarm.sln` → Restore → Build; nếu có lỗi biên dịch, gửi lại nội dung lỗi để sửa.
 
 ## ⚠️ Bảo mật – làm ngay
-Bản `DbConnection.cs` cũ **hard-code mật khẩu Supabase thật**. Mật khẩu này đã nằm trong file ZIP/Git history → hãy **đổi (reset) database password trên Supabase** (Project Settings → Database) rồi dùng mật khẩu mới trong biến môi trường. Nếu repo đã push lên Git, coi mật khẩu cũ là đã lộ.
+Bản cũ từng hard-code thông tin xác thực Supabase và SMTP. Các giá trị này đã nằm trong Git history → hãy **đổi database password trên Supabase** và **thu hồi/đổi SMTP app password**; chỉ cấu hình thông tin mới qua biến môi trường, không commit vào Git.
 
 ## File đã sửa
 - `Program.cs` – vẫn chạy `LoginForm`; giải phóng pool DB khi thoát.
@@ -29,7 +29,7 @@ Bản `DbConnection.cs` cũ **hard-code mật khẩu Supabase thật**. Mật kh
 - `database/Scripts/03_AuthUserExamples.sql` – SQL mẫu (chỉ tham khảo).
 
 ## Đăng nhập hoạt động thế nào
-`LoginForm` → validate (rỗng thì không gọi DB) → `AuthService.LoginAsync` → `UserRepository.FindByUsernameAsync` (SQL tham số hóa, `"VaiTro"::text`) → tài khoản khóa? → `PasswordHasher.VerifyPassword` (chạy ở thread pool, không đơ UI) → role hợp lệ? → Technician phải có `NhaKinhID` → `AppSession.SignIn` (không giữ hash trong RAM) → `MainDashboardForm`.
+`LoginForm` → validate (rỗng thì không gọi DB) → `AuthService.LoginAsync` → `UserRepository.FindByUsernameAsync` (SQL tham số hóa, `vai_tro::text`) → tài khoản khóa? → `PasswordHasher.VerifyPassword` (chạy ở thread pool, không đơ UI) → role hợp lệ? → Technician phải có `ma_nha_kinh` → `AppSession.SignIn` (không giữ hash trong RAM) → `MainDashboardForm`.
 - Sai username hoặc sai mật khẩu: cùng một thông báo *"Tên đăng nhập hoặc mật khẩu không chính xác."* (username không tồn tại vẫn tốn thời gian băm tương đương).
 - Role lạ trong DB, hoặc hash sai định dạng: **từ chối**, không bao giờ mặc định Admin, không so sánh plaintext.
 - Lỗi DB/timeout/thiếu cấu hình: thông báo tiếng Việt thân thiện, log kỹ thuật qua `Debug.WriteLine`, không lộ connection string.
@@ -52,7 +52,7 @@ Hash cũ không đúng định dạng (plaintext, MD5, bcrypt…) sẽ **không 
 ```
 dotnet run --project tools/HashPassword
 ```
-rồi `UPDATE public."NguoiDung" SET "MatKhauHash" = '<hash>' WHERE "TenDangNhap" = '<user>';`
+rồi `UPDATE public.nguoi_dung SET mat_khau_hash = '<hash>' WHERE ten_dang_nhap = '<user>';`
 (Không có .NET tại máy chạy script? Dùng Python, cùng định dạng:)
 ```
 python -c "import os,base64,hashlib,getpass;p=getpass.getpass().encode();s=os.urandom(16);print('PBKDF2$600000$%s$%s'%(base64.b64encode(s).decode(),base64.b64encode(hashlib.pbkdf2_hmac('sha256',p,s,600000,32)).decode()))"

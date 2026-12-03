@@ -7,21 +7,13 @@ namespace SmartFarm.Data;
 
 /// <summary>
 /// Cung cấp kết nối PostgreSQL/Supabase bằng Npgsql.
-/// Ưu tiên đọc connection string từ biến môi trường SMARTFARM_DB_CONNECTION; nếu không có thì dùng
-/// cấu hình mặc định nhúng trong code (để gửi cho người khác chạy được ngay).
+/// Đọc connection string từ biến môi trường SMARTFARM_DB_CONNECTION.
 /// Không giữ kết nối mở toàn cục: NpgsqlDataSource chỉ quản lý pool, mỗi repository tự tạo/mở/đóng
 /// kết nối của mình khi cần (dùng "await using").
 /// </summary>
 public static class DbConnection
 {
     public const string ConnectionStringVariable = "SMARTFARM_DB_CONNECTION";
-
-    // Cấu hình mặc định (Supabase pooler).
-    private const string DefaultHost = "aws-1-ap-northeast-1.pooler.supabase.com";
-    private const int DefaultPort = 5432;
-    private const string DefaultDatabase = "postgres";
-    private const string DefaultUsername = "postgres.kuyhcmtoacnitasmsvst";
-    private const string DefaultPassword = "_wYBBjx#%-75#mL";
 
     private static readonly object Sync = new();
     private static NpgsqlDataSource? dataSource;
@@ -105,15 +97,6 @@ public static class DbConnection
             if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
         }
 
-        // Không có biến môi trường: dùng cấu hình mặc định nhúng trong code.
-        return new NpgsqlConnectionStringBuilder
-        {
-            Host = DefaultHost,
-            Port = DefaultPort,
-            Database = DefaultDatabase,
-            Username = DefaultUsername,
-            Password = DefaultPassword,
-            SslMode = SslMode.Require
-        }.ConnectionString;
+        return null;
     }
 }

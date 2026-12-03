@@ -13,12 +13,6 @@ namespace SmartFarm.Features.Auth.Services;
 /// </summary>
 internal static class EmailSender
 {
-    // ===== CẤU HÌNH MẶC ĐỊNH NHÚNG TRONG CODE (dùng khi máy không có biến môi trường) =====
-    private const string DefaultHost = "smtp.gmail.com";
-    private const string DefaultPort = "587";
-    private const string DefaultUser = "thanhnhayvn@gmail.com";
-    private const string DefaultPassword = "xtnsayvtazqcmvlj";
-
     public static bool IsConfigured =>
         Read("SMARTFARM_SMTP_HOST") is not null && Read("SMARTFARM_SMTP_USER") is not null && Read("SMARTFARM_SMTP_PASSWORD") is not null;
 
@@ -54,15 +48,6 @@ internal static class EmailSender
             if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
         }
 
-        // Không có biến môi trường: dùng giá trị mặc định nhúng trong code.
-        string fallback = name switch
-        {
-            "SMARTFARM_SMTP_HOST" => DefaultHost,
-            "SMARTFARM_SMTP_PORT" => DefaultPort,
-            "SMARTFARM_SMTP_USER" => DefaultUser,
-            "SMARTFARM_SMTP_PASSWORD" => DefaultPassword,
-            _ => string.Empty
-        };
-        return string.IsNullOrWhiteSpace(fallback) ? null : fallback.Trim();
+        return null;
     } 
 }
