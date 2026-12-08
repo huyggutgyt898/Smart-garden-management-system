@@ -13,6 +13,7 @@
     <Compile Include="../../src/SmartFarm/Core/Enums/RoleEnum.cs" Link="RoleEnum.cs" />
     <Compile Include="../../src/SmartFarm/Core/Enums/RoleMapper.cs" Link="RoleMapper.cs" />
     <Compile Include="../../src/SmartFarm/Features/Auth/Models/User.cs" Link="User.cs" />
+    <Compile Include="../../src/SmartFarm/Features/IoT/Models/IoTLayoutStore.cs" Link="IoTLayoutStore.cs" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
   </ItemGroup>
 </Project>

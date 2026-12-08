@@ -1,6 +1,8 @@
 using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Windows.Forms;
 using SmartFarm.UI.Theme;
 
@@ -8,9 +10,20 @@ namespace SmartFarm.UI.Controls;
 
 public class SimpleLineChart : Control
 {
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public float[] Values { get; set; } = Array.Empty<float>();
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public float[] SecondaryValues { get; set; } = Array.Empty<float>();
+
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     public Color LineColor { get; set; } = AppColors.Primary;
+
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     public Color SecondaryLineColor { get; set; } = AppColors.Info;
 
     public SimpleLineChart()
@@ -18,6 +31,26 @@ public class SimpleLineChart : Control
         DoubleBuffered = true;
         BackColor = AppColors.Card;
     }
+
+    public void Append(float value)
+    {
+        const int maximumPoints = 30;
+        Values = AppendValue(Values, value, maximumPoints);
+        Invalidate();
+    }
+
+    public void AppendSecondary(float value)
+    {
+        SecondaryValues = AppendValue(SecondaryValues, value, 30);
+        Invalidate();
+    }
+
+    private static float[] AppendValue(float[] values, float value, int maximumPoints) =>
+        values.Length == 0
+            ? new[] { value }
+            : values.Length < maximumPoints
+                ? values.Concat(new[] { value }).ToArray()
+                : values.Skip(1).Concat(new[] { value }).ToArray();
 
     protected override void OnPaint(PaintEventArgs e)
     {

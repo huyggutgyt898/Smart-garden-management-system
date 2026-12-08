@@ -12,7 +12,7 @@ dotnet build SmartFarm.sln
 dotnet run --project src/SmartFarm/SmartFarm.csproj
 ```
 
-Nút **Đăng nhập** hiện chỉ mở chế độ xem trước giao diện, chưa xác thực tài khoản. Thanh điều hướng mở được tám trang; các tab hoạt động. Chưa kết nối Service, Repository, cơ sở dữ liệu, API hoặc IoT. Trang **Thiết bị & cảm biến** dùng số liệu minh họa; công tắc, lịch đèn và cấu hình còi chỉ đổi trạng thái trong giao diện, không gửi lệnh tới phần cứng. Các nút ghi/lưu nghiệp vụ khác được vô hiệu hóa để tránh thông báo thành công giả.
+Nút **Đăng nhập** hiện chỉ mở chế độ xem trước giao diện, chưa xác thực tài khoản. Thanh điều hướng mở được tám trang; các tab hoạt động. Chưa kết nối Service, Repository, cơ sở dữ liệu, API hoặc IoT. Trang **Thiết bị & cảm biến** dùng số liệu minh họa; công tắc, lịch đèn và cấu hình còi chỉ đổi trạng thái trong giao diện, không gửi lệnh tới phần cứng. Tab **Thiết kế bố cục** cho phép sắp xếp các control WinForms thật trên canvas, chỉnh tên/vị trí/kích thước và lưu bố cục cục bộ tại `%LOCALAPPDATA%\SmartFarm\iot-layout.json`. Các nút ghi/lưu nghiệp vụ khác được vô hiệu hóa để tránh thông báo thành công giả.
 
 Màn hình đăng nhập chia hai vùng: ảnh nông trại giữ đúng tỷ lệ ở bên trái, thẻ nhập tài khoản nằm giữa vùng bên phải. Vùng nhập không dùng thanh cuộn và tự căn lại khi thay đổi kích thước cửa sổ.
 

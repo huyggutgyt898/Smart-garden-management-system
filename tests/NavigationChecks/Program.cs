@@ -1,6 +1,9 @@
+using System.IO;
+using System.Text.Json;
 using SmartFarm.Core.Common;
 using SmartFarm.Core.Enums;
 using SmartFarm.Features.Auth.Models;
+using SmartFarm.Features.IoT.Models;
 
 int passed = 0;
 void Check(bool condition, string name)
@@ -105,4 +108,36 @@ AppSession.SignIn(admin);
 AppSession.SignOut();
 Check(!AppSession.IsAuthenticated && !AuthorizationService.CanAccess(AppRoutes.Dashboard), "Sign-out revokes route access");
 
-Console.WriteLine($"PASS: {passed} application checks (authorization/session/password). No database access.");
+string layoutPath = Path.Combine(Path.GetTempPath(), "smartfarm-layout-" + Guid.NewGuid().ToString("N") + ".json");
+try
+{
+    IReadOnlyList<IoTLayoutItem> defaults = IoTLayoutStore.Load(layoutPath);
+    Check(defaults.Count == 3 && defaults[0].Kind == "LedGreen" &&
+        defaults[1].Kind == "LedRed" && defaults[2].Kind == "Pump",
+        "Default designer layout contains the two LED colors and pump");
+
+    IoTLayoutStore.Save(layoutPath, new[]
+    {
+        new IoTLayoutItem("LedRed", "Đèn LED đỏ chính", 120, 80, 480, 140)
+    });
+    IReadOnlyList<IoTLayoutItem> loadedLayout = IoTLayoutStore.Load(layoutPath);
+    Check(loadedLayout.Count == 1 && loadedLayout[0].Title == "Đèn LED đỏ chính" &&
+        loadedLayout[0].X == 120 && loadedLayout[0].Y == 80 &&
+        loadedLayout[0].Width == 480 && loadedLayout[0].Height == 140,
+        "Designer layout saves and restores edited control properties");
+
+    File.WriteAllText(layoutPath,
+        "[{\"Kind\":\"LedMixed\",\"Title\":\"LED\",\"X\":0,\"Y\":0,\"Width\":460,\"Height\":140}]");
+    Throws<JsonException>(() => IoTLayoutStore.Load(layoutPath),
+        "Unsupported LED types are rejected from saved layouts");
+    Throws<JsonException>(() => IoTLayoutStore.Save(layoutPath, new[]
+    {
+        new IoTLayoutItem("LedGreen", "Đèn LED", -1, 0, 460, 140)
+    }), "Invalid designer bounds are rejected before saving");
+}
+finally
+{
+    if (File.Exists(layoutPath)) File.Delete(layoutPath);
+}
+
+Console.WriteLine($"PASS: {passed} application checks (authorization/session/password/designer layout). No database access.");
