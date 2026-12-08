@@ -45,6 +45,25 @@ public class SimpleLineChart : Control
         Invalidate();
     }
 
+    public void Clear()
+    {
+        Values = Array.Empty<float>();
+        SecondaryValues = Array.Empty<float>();
+        Invalidate();
+    }
+
+    public void ClearPrimary()
+    {
+        Values = Array.Empty<float>();
+        Invalidate();
+    }
+
+    public void ClearSecondary()
+    {
+        SecondaryValues = Array.Empty<float>();
+        Invalidate();
+    }
+
     private static float[] AppendValue(float[] values, float value, int maximumPoints) =>
         values.Length == 0
             ? new[] { value }

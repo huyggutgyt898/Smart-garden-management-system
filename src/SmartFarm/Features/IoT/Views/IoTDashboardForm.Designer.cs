@@ -32,6 +32,7 @@ partial class IoTDashboardForm
         this.lblLightSubtitle = new System.Windows.Forms.Label();
         this.lblLightValue = new System.Windows.Forms.Label();
         this.lblLightStatus = new System.Windows.Forms.Label();
+        this.tglLightSensor = new SmartFarm.UI.Controls.ToggleSwitch();
         this.pnlAirCard = new SmartFarm.UI.Controls.CardPanel();
         this.lblAirTitle = new System.Windows.Forms.Label();
         this.lblAirSubtitle = new System.Windows.Forms.Label();
@@ -230,6 +231,7 @@ partial class IoTDashboardForm
         // pnlLightCard
         //
         this.pnlLightCard.BackColor = System.Drawing.Color.White;
+        this.pnlLightCard.Controls.Add(this.tglLightSensor);
         this.pnlLightCard.Controls.Add(this.lblLightStatus);
         this.pnlLightCard.Controls.Add(this.lblLightValue);
         this.pnlLightCard.Controls.Add(this.lblLightSubtitle);
@@ -268,21 +270,39 @@ partial class IoTDashboardForm
         this.lblLightValue.ForeColor = System.Drawing.Color.FromArgb(22, 159, 86);
         this.lblLightValue.Location = new System.Drawing.Point(18, 72);
         this.lblLightValue.Name = "lblLightValue";
-        this.lblLightValue.Size = new System.Drawing.Size(240, 48);
+        this.lblLightValue.Size = new System.Drawing.Size(240, 32);
         this.lblLightValue.TabIndex = 2;
-        this.lblLightValue.Text = "●  Sáng\r\n1.280 lux";
+        this.lblLightValue.Text = "--";
         this.lblLightValue.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
         //
         // lblLightStatus
         //
         this.lblLightStatus.Font = new System.Drawing.Font("Segoe UI", 9F);
         this.lblLightStatus.ForeColor = System.Drawing.Color.FromArgb(102, 116, 102);
-        this.lblLightStatus.Location = new System.Drawing.Point(268, 72);
+        this.lblLightStatus.Location = new System.Drawing.Point(18, 104);
         this.lblLightStatus.Name = "lblLightStatus";
-        this.lblLightStatus.Size = new System.Drawing.Size(186, 48);
+        this.lblLightStatus.Size = new System.Drawing.Size(310, 22);
         this.lblLightStatus.TabIndex = 3;
-        this.lblLightStatus.Text = "Cảm biến AS-02\r\nĐang hoạt động";
-        this.lblLightStatus.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+        this.lblLightStatus.Text = "●  Đang bật";
+        this.lblLightStatus.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+        //
+        // tglLightSensor
+        //
+        this.tglLightSensor.AccessibleName = "Cảm biến ánh sáng";
+        this.tglLightSensor.ActiveColor = System.Drawing.Color.FromArgb(22, 159, 86);
+        this.tglLightSensor.Appearance = System.Windows.Forms.Appearance.Button;
+        this.tglLightSensor.BackColor = System.Drawing.Color.FromArgb(22, 159, 86);
+        this.tglLightSensor.Checked = true;
+        this.tglLightSensor.CheckState = System.Windows.Forms.CheckState.Checked;
+        this.tglLightSensor.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(22, 159, 86);
+        this.tglLightSensor.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+        this.tglLightSensor.ForeColor = System.Drawing.Color.White;
+        this.tglLightSensor.Location = new System.Drawing.Point(342, 70);
+        this.tglLightSensor.Name = "tglLightSensor";
+        this.tglLightSensor.Size = new System.Drawing.Size(112, 40);
+        this.tglLightSensor.TabIndex = 4;
+        this.tglLightSensor.Text = "Bật";
+        this.tglLightSensor.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
         //
         // pnlAirCard
         //
@@ -977,6 +997,7 @@ partial class IoTDashboardForm
     private System.Windows.Forms.Label lblLightSubtitle;
     private System.Windows.Forms.Label lblLightValue;
     private System.Windows.Forms.Label lblLightStatus;
+    private SmartFarm.UI.Controls.ToggleSwitch tglLightSensor;
     private SmartFarm.UI.Controls.CardPanel pnlAirCard;
     private System.Windows.Forms.Label lblAirTitle;
     private System.Windows.Forms.Label lblAirSubtitle;

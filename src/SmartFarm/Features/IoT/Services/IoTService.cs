@@ -75,6 +75,30 @@ public sealed class IoTService : IDisposable
         CancellationToken cancellationToken = default) =>
         await repository.InsertReadingAsync(sensorId, value, cancellationToken).ConfigureAwait(false);
 
+    public async Task UpdateSensorThresholdAsync(
+        long greenhouseId,
+        long sensorId,
+        decimal minimum,
+        decimal maximum,
+        CancellationToken cancellationToken = default) =>
+        await repository.UpdateSensorThresholdAsync(
+            greenhouseId,
+            sensorId,
+            minimum,
+            maximum,
+            cancellationToken).ConfigureAwait(false);
+
+    public async Task UpdateDevicePowerStatusAsync(
+        long greenhouseId,
+        long[] deviceIds,
+        bool isOn,
+        CancellationToken cancellationToken = default) =>
+        await repository.UpdateDevicePowerStatusAsync(
+            greenhouseId,
+            deviceIds,
+            isOn,
+            cancellationToken).ConfigureAwait(false);
+
     public async Task UpdateDeviceStatusAsync(
         long greenhouseId,
         string deviceType,
@@ -234,4 +258,6 @@ public sealed record IoTReading(
     bool? Buzzer,
     bool? Lamp = null,
     bool? Auto = null,
-    bool? Error = null);
+    bool? Error = null,
+    bool? LampSupported = null,
+    bool? BuzzerMuted = null);

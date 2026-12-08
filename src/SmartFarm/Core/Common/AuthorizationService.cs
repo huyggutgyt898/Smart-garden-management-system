@@ -11,7 +11,7 @@ public enum Permission
     ViewDashboard,
     ChangeOwnPassword,
 
-    // Quản trị (chỉ Admin)
+    // Quản trị (chỉ Admin, ngoại trừ ConfigureThresholds được cấp theo nhà kính).
     ManageAccounts,
     ManageMembers,
     AssignRoles,
@@ -66,6 +66,7 @@ public static class AuthorizationService
         Permission.RecordHarvests,
         Permission.RecordCosts,
         Permission.ViewIoT,
+        Permission.ConfigureThresholds,
         Permission.UpdateDeviceStatus,
         Permission.ViewAlerts,
         Permission.HandleAlerts,

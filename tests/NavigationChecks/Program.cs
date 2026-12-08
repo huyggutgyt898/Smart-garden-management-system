@@ -82,9 +82,19 @@ Check(!AuthorizationService.CanAccess(AppRoutes.Accounts, technician), "Legacy a
 Check(AuthorizationService.CanAccess(AppRoutes.Profile, technician), "Technician may open own profile");
 Check(AuthorizationService.CanAccessGreenhouse(technician, 7), "Assigned greenhouse permitted");
 Check(!AuthorizationService.CanAccessGreenhouse(technician, 8), "Other greenhouse denied");
+Check(AuthorizationService.HasPermission(technician, Permission.ConfigureThresholds),
+    "Technician may configure sensor thresholds");
+Check(AuthorizationService.HasPermission(technician, Permission.UpdateDeviceStatus),
+    "Technician may control IoT devices");
 Check(!AuthorizationService.CanAccessGreenhouse(unassigned, 7), "Unassigned user denied greenhouse data");
 Check(!AuthorizationService.CanAccessGreenhouse(inactive, 7), "Inactive user denied greenhouse data");
 Check(AuthorizationService.CanAccessGreenhouse(admin, 8), "Admin has unrestricted greenhouse scope");
+
+Check(!SensorThresholdEvaluator.IsOutside(35m, 35m, 100m), "Minimum threshold is inclusive");
+Check(!SensorThresholdEvaluator.IsOutside(100m, 35m, 100m), "Maximum threshold is inclusive");
+Check(SensorThresholdEvaluator.IsOutside(34.9m, 35m, 100m), "Value below minimum triggers alarm");
+Check(SensorThresholdEvaluator.IsOutside(100.1m, 35m, 100m), "Value above maximum triggers alarm");
+Check(!SensorThresholdEvaluator.IsOutside(50m, null, null), "Unconfigured thresholds do not trigger alarm");
 
 AppSession.SignOut();
 Throws<UnauthorizedAccessException>(() => AuthorizationService.Demand(Permission.ViewDashboard), "Demand requires a session");

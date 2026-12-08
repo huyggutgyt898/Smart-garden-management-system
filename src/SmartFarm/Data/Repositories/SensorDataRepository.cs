@@ -75,12 +75,77 @@ public sealed class SensorDataRepository
         await using var command = new NpgsqlCommand(
             """
             INSERT INTO public.du_lieu_cam_bien (ma_cam_bien, gia_tri, thoi_gian_ghi)
-            VALUES (@sensorId, @value, NOW())
+            SELECT cb.ma_cam_bien, @value, NOW()
+            FROM public.cam_bien cb
+            JOIN public.thiet_bi tb ON tb.ma_thiet_bi = cb.ma_thiet_bi
+            WHERE cb.ma_cam_bien = @sensorId
+              AND tb.dang_bat = TRUE
             """,
             connection);
         command.Parameters.AddWithValue("sensorId", sensorId);
         command.Parameters.AddWithValue("value", value);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task UpdateSensorThresholdAsync(
+        long greenhouseId,
+        long sensorId,
+        decimal minimum,
+        decimal maximum,
+        CancellationToken cancellationToken = default)
+    {
+        if (minimum > maximum)
+            throw new ArgumentOutOfRangeException(nameof(minimum), "Ngưỡng dưới phải nhỏ hơn hoặc bằng ngưỡng trên.");
+
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            UPDATE public.cam_bien cb
+            SET nguong_toi_thieu = @minimum,
+                nguong_toi_da = @maximum
+            FROM public.thiet_bi tb
+            WHERE cb.ma_thiet_bi = tb.ma_thiet_bi
+              AND cb.ma_cam_bien = @sensorId
+              AND tb.ma_nha_kinh = @greenhouseId
+            """,
+            connection);
+        command.Parameters.AddWithValue("greenhouseId", greenhouseId);
+        command.Parameters.AddWithValue("sensorId", sensorId);
+        command.Parameters.AddWithValue("minimum", minimum);
+        command.Parameters.AddWithValue("maximum", maximum);
+
+        int updated = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (updated != 1)
+            throw new InvalidOperationException(
+                $"Không tìm thấy cảm biến {sensorId} trong nhà kính {greenhouseId}; ngưỡng chưa được lưu.");
+    }
+
+    public async Task UpdateDevicePowerStatusAsync(
+        long greenhouseId,
+        long[] deviceIds,
+        bool isOn,
+        CancellationToken cancellationToken = default)
+    {
+        if (deviceIds.Length == 0)
+            throw new ArgumentException("Cần ít nhất một thiết bị để cập nhật trạng thái.", nameof(deviceIds));
+
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            UPDATE public.thiet_bi
+            SET dang_bat = @isOn
+            WHERE ma_nha_kinh = @greenhouseId
+              AND ma_thiet_bi = ANY(@deviceIds)
+            """,
+            connection);
+        command.Parameters.AddWithValue("greenhouseId", greenhouseId);
+        command.Parameters.AddWithValue("deviceIds", deviceIds);
+        command.Parameters.AddWithValue("isOn", isOn);
+
+        int updated = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (updated != deviceIds.Length)
+            throw new InvalidOperationException(
+                $"Chỉ cập nhật được {updated} trên {deviceIds.Length} thiết bị thuộc nhà kính {greenhouseId}.");
     }
 
     public async Task UpdateDeviceStatusAsync(

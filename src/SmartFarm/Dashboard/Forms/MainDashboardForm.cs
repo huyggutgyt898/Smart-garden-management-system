@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
 using SmartFarm.Features.Auth.Forms;
@@ -13,6 +14,7 @@ public partial class MainDashboardForm : Form
 {
     private readonly Dictionary<string, UserControl> openedViews = new(StringComparer.Ordinal);
     private string currentRoute = string.Empty;
+    private Timer? clockTimer;
 
     /// <summary>true nếu Dashboard đóng do người dùng chọn Đăng xuất (LoginForm sẽ hiện lại).</summary>
     public bool LogoutRequested { get; private set; }
@@ -27,11 +29,24 @@ public partial class MainDashboardForm : Form
         if (designMode) return;
 
         DoubleBuffered = true;
+        UpdateClock();
+        clockTimer = new Timer { Interval = 1000 };
+        clockTimer.Tick += (_, _) => UpdateClock();
+        clockTimer.Start();
+        FormClosed += (_, _) => clockTimer?.Dispose();
         pnlSidebar.Navigate += Navigate;
         pnlSidebar.ChangePasswordRequested += ShowChangePasswordDialog;
         pnlSidebar.LogoutRequested += ConfirmLogout;
         Shown += (_, _) => FitMinimumToWorkingArea();
         Navigate(AppRoutes.Dashboard);
+    }
+
+    private void UpdateClock()
+    {
+        TimeZoneInfo vietnamTimeZone = TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
+        DateTime vietnamTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, vietnamTimeZone);
+        lblClockTime.Text = vietnamTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " · ICT";
+        lblClockZone.Text = "UTC+07:00 · Asia/Ho_Chi_Minh";
     }
 
     private bool EnsureSession()

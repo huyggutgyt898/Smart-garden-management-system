@@ -5,8 +5,12 @@
 
   CHỨC NĂNG
     - Đọc: nhiệt độ + độ ẩm không khí (DHT11), độ ẩm đất, ánh sáng (sáng/tối)
-    - Tự động: đất khô -> bật bơm tưới; trời tối -> bật đèn
-    - Báo động: còi + LED đỏ khi có sự cố; bình thường LED xanh sáng
+    - Tự động: kiểm tra ngưỡng tưới mỗi phút; nhiệt độ vượt ngưỡng trên HOẶC
+      đất dưới ngưỡng dưới -> bơm 10 giây, nghỉ 1 phút rồi kiểm tra lại
+    - Đèn quang hợp: tối (0) -> bật, sáng -> tắt; điều khiển tay được đến
+      khi cảm biến đổi trạng thái sáng/tối
+    - Báo động: còi + LED đỏ khi có sự cố
+    - Đèn quang hợp ở D7: tối thì bật, sáng thì tắt, độc lập cảnh báo
     - Nhận lệnh từ máy tính (WinForms) qua cổng USB để điều khiển từ xa
 
   THƯ VIỆN CẦN CÀI (Sketch > Include Library > Manage Libraries)
@@ -17,19 +21,21 @@
     D2  = DHT11 (DATA)          A0  = Cảm biến độ ẩm đất (AO)
     D3  = Cảm biến ánh sáng (DO)
     D4  = Relay (IN) -> bơm
-    D5  = Còi            D6 = LED đỏ       D7 = LED xanh lá
-    D9, D10, D11 = LED RGB (đèn quang hợp) - KHÔNG BẮT BUỘC
+    D5  = Còi            D6 = LED đỏ       D7 = Đèn quang hợp
 
   GIAO TIẾP USB (Serial 9600 baud)
     Arduino gửi mỗi 2 giây một JSON object trên một dòng; giá trị cảm biến
     không đọc được gửi là null. WinForms ghi các giá trị này vào Supabase.
     Máy tính gửi lệnh ASCII (kết thúc bằng xuống dòng):
-      PUMP_ON/OFF, LED_GREEN_ON/OFF, LED_RED_ON/OFF, BUZZ_ON/OFF,
-      LAMP_ON/OFF, AUTO_ON/OFF, RAW
+      PUMP_ON/OFF, PUMP_RULE,<temp_max>,<soil_min>, PUMP_RULE_OFF,
+      LED_GREEN_ON/OFF, LED_RED_ON/OFF, BUZZ_ON/OFF, LAMP_ON/OFF,
+      ALARM_ON/OFF, AUTO_ON/OFF, RAW
 */
 
 #include <DHT.h>
+#include <math.h>
 #include <string.h>
+#include <stdlib.h>
 
 // ============================================================
 // 1. KHAI BÁO CHÂN
@@ -39,10 +45,7 @@ const byte PIN_LIGHT     = 3;    // cảm biến ánh sáng, chân DO (số)
 const byte PIN_RELAY     = 4;    // relay điều khiển bơm
 const byte PIN_BUZZER    = 5;    // còi
 const byte PIN_LED_RED   = 6;    // LED đỏ: báo lỗi
-const byte PIN_LED_GREEN = 7;    // LED xanh: hoạt động bình thường
-const byte PIN_RGB_R     = 9;    // LED RGB - kênh đỏ
-const byte PIN_RGB_G     = 10;   // LED RGB - kênh xanh lá
-const byte PIN_RGB_B     = 11;   // LED RGB - kênh xanh dương
+const byte PIN_LAMP      = 7;    // đèn quang hợp: bật khi tối, độc lập cảnh báo
 const byte PIN_SOIL      = A0;   // độ ẩm đất, chân AO (tương tự)
 
 // ============================================================
@@ -50,28 +53,24 @@ const byte PIN_SOIL      = A0;   // độ ẩm đất, chân AO (tương tự)
 // ============================================================
 #define DHTTYPE DHT11                  // dùng DHT22 (màu trắng) thì đổi thành DHT22
 
-const bool USE_RGB_LAMP        = false;// mạch hiện chưa lắp LED RGB; lắp rồi thì đổi thành true
-const bool RELAY_ACTIVE_LOW    = true; // true: relay kích mức THẤP (đa số module).
-                                       // Nếu bơm chạy ngược (đứng yên lại chạy) -> đổi false
+const bool RELAY_ACTIVE_LOW    = false;// Đang dùng COM-NO; mức tắt mặc định là LOW.
+                                       // Nếu module kích LOW thì đổi true và kiểm tra relay khi ngắt tải.
 const bool LIGHT_DARK_IS_HIGH  = true; // true: DO = HIGH nghĩa là TỐI.
                                        // Nếu sáng/tối bị ngược -> đổi false
-const bool RGB_COMMON_ANODE    = false;// LED RGB chân chung nối 5V thì đổi true
+const bool LAMP_ACTIVE_LOW     = false;// D7 mặc định bật ở HIGH; đổi true nếu mạch driver kích LOW
 
 // Hiệu chỉnh cảm biến đất: gửi lệnh RAW trong Serial Monitor để đọc số thô
 const int SOIL_DRY = 850;              // số thô khi đầu dò để ngoài không khí (khô)
 const int SOIL_WET = 380;              // số thô khi nhúng nước (ướt)
 
-// Ngưỡng điều khiển
-const int   SOIL_LOW  = 35;            // độ ẩm đất dưới mức này (%) -> tưới
-const float TEMP_MAX  = 38.0;          // nhiệt độ trên mức này (°C) -> báo động
-
+// Ngưỡng tưới được WinForms gửi từ Supabase; chưa nhận đủ ngưỡng thì bơm tự động tắt.
 // Thời gian (mili giây)
-const unsigned long AUTO_PUMP_MS   = 3000;   // mỗi đợt tưới tự động chạy 3 giây
-const unsigned long AUTO_REST_MS   = 30000;  // nghỉ 30 giây cho nước thấm rồi mới đo lại
-const unsigned long MANUAL_MAX_MS  = 15000;  // bơm bật tay tự tắt sau 15 giây (chống tràn)
+const unsigned long AUTO_PUMP_MS   = 10000;  // mỗi đợt tưới tự động chạy 10 giây
+const unsigned long AUTO_REST_MS   = 60000;  // nghỉ 1 phút sau mỗi đợt tưới
+const unsigned long AUTO_CHECK_MS  = 60000;  // kiểm tra điều kiện tưới mỗi phút
 const unsigned long READ_EVERY_MS  = 2000;   // chu kỳ đọc cảm biến + gửi dữ liệu
 
-// Tưới tự động quá 5 đợt mà đất vẫn khô -> nghi hết nước/hỏng bơm: dừng và báo lỗi
+// Không tưới vô hạn nếu điều kiện không được cải thiện sau nhiều chu kỳ.
 const byte AUTO_MAX_CYCLES = 5;
 
 // ============================================================
@@ -85,9 +84,14 @@ bool  soilFault = false;         // cảm biến đất lỗi (mất nguồn/ch�
 bool  isDark    = false;         // true = trời tối
 
 bool pumpOn = false;             // trạng thái bơm
+bool pumpAutomatic = false;      // phân biệt chu kỳ bơm tự động với bật tay
 bool lampOn = false;             // trạng thái đèn
+bool lampManualOverride = false;
+bool lampSensorInitialized = false;
+bool lastLampSensorDark = false;
 bool autoMode = true;            // true = tự động, false = điều khiển tay
 bool alarmOn = false;            // có sự cố
+bool computerAlarmOn = false;    // cảnh báo ngưỡng do WinForms tính từ dữ liệu Supabase
 bool muted = false;              // đã tắt còi (đèn đỏ vẫn sáng)
 bool manualGreenEnabled = false;
 bool manualGreenOn = false;
@@ -96,40 +100,65 @@ bool manualRedOn = false;
 bool buzzerOutput = false;
 bool ledGreenOutput = false;
 bool ledRedOutput = false;
+bool pumpRuleConfigured = false;
+float pumpTemperatureMaximum = NAN;
+float pumpSoilMoistureMinimum = NAN;
 
 unsigned long pumpStart = 0;     // lúc bơm bắt đầu chạy
 unsigned long pumpStop = 0;      // lúc bơm dừng lần gần nhất (0 = chưa chạy)
 unsigned long pumpLimit = 0;     // bơm chạy tối đa bao lâu thì tự tắt
 unsigned long lastRead = 0;      // lần đọc cảm biến gần nhất
+unsigned long lastAutoPumpCheck = 0;
 byte autoCycles = 0;             // số đợt tưới tự động liên tiếp
 
-char cmd[16];                    // bộ đệm nhận lệnh từ máy tính
+char cmd[48];                    // đủ chỗ cho lệnh ngưỡng tưới có số thập phân
 byte cmdLen = 0;
 
 // ============================================================
 // 4. HÀM ĐIỀU KHIỂN THIẾT BỊ
 // ============================================================
 
-// Bật/tắt bơm. limitMs = thời gian chạy tối đa, hết giờ loop() sẽ tự tắt.
-void setPump(bool on, unsigned long limitMs = 0) {
-  // Relay kích mức thấp: bật bơm = LOW. Biểu thức dưới xử lý cả 2 loại relay.
+// limitMs = 0 giữ bơm bật đến khi có lệnh tắt; giá trị khác 0 đặt thời hạn tự tắt.
+void setPump(bool on, unsigned long limitMs = 0, bool automatic = false) {
+  // Biểu thức dưới xử lý cả relay kích mức thấp và kích mức cao.
   digitalWrite(PIN_RELAY, (on != RELAY_ACTIVE_LOW) ? HIGH : LOW);
   if (on) {
     pumpStart = millis();
     pumpLimit = limitMs;
   } else if (pumpOn) {
     pumpStop = millis();         // ghi lại lúc tắt để tính thời gian nghỉ
+    if (pumpAutomatic)
+      lastAutoPumpCheck = pumpStop;
   }
   pumpOn = on;
+  pumpAutomatic = on && automatic;
 }
 
-// Bật/tắt đèn quang hợp (LED RGB phát đỏ + xanh dương = màu tím, hợp cho cây)
+// Đèn quang hợp dùng D7; điều khiển riêng với LED cảnh báo.
 void setLamp(bool on) {
   lampOn = on;
-  if (!USE_RGB_LAMP) return;
-  digitalWrite(PIN_RGB_R, (on != RGB_COMMON_ANODE) ? HIGH : LOW);
-  digitalWrite(PIN_RGB_G, RGB_COMMON_ANODE ? HIGH : LOW);   // kênh xanh lá luôn tắt
-  digitalWrite(PIN_RGB_B, (on != RGB_COMMON_ANODE) ? HIGH : LOW);
+  digitalWrite(PIN_LAMP, (on != LAMP_ACTIVE_LOW) ? HIGH : LOW);
+}
+
+bool configurePumpRule(const char *values) {
+  char *temperatureEnd = nullptr;
+  double temperatureMaximum = strtod(values, &temperatureEnd);
+  if (temperatureEnd == values || *temperatureEnd != ',') return false;
+
+  const char *soilStart = temperatureEnd + 1;
+  char *soilEnd = nullptr;
+  double soilMinimum = strtod(soilStart, &soilEnd);
+  if (soilEnd == soilStart || *soilEnd != '\0') return false;
+  if (isnan(temperatureMaximum) || isinf(temperatureMaximum) ||
+      isnan(soilMinimum) || isinf(soilMinimum) ||
+      soilMinimum < 0 || soilMinimum > 100) return false;
+
+  pumpTemperatureMaximum = (float)temperatureMaximum;
+  pumpSoilMoistureMinimum = (float)soilMinimum;
+  pumpRuleConfigured = true;
+  autoCycles = 0;
+  lastAutoPumpCheck = 0;
+  return true;
 }
 
 // ============================================================
@@ -153,22 +182,41 @@ void readSensors() {
 // 6. LOGIC TỰ ĐỘNG + BÁO ĐỘNG
 // ============================================================
 void control() {
-  // Điều kiện báo động: đọc DHT lỗi, cảm biến đất lỗi, quá nóng, hoặc tưới nhiều mà đất không ẩm
-  alarmOn = isnan(temp) || isnan(hum) || soilFault
-            || temp > TEMP_MAX
-            || autoCycles >= AUTO_MAX_CYCLES;
+  if (!lampSensorInitialized) {
+    lampSensorInitialized = true;
+    lastLampSensorDark = isDark;
+  } else if (isDark != lastLampSensorDark) {
+    lampManualOverride = false;
+    lastLampSensorDark = isDark;
+  }
+  if (!lampManualOverride) setLamp(isDark);
+
+  // Ngưỡng nhiệt độ và các ngưỡng cảm biến do WinForms đọc từ Supabase.
+  // Arduino giữ cảnh báo cho lỗi phần cứng và lỗi tưới.
+  bool localAlarm = isnan(temp) || isnan(hum) || soilFault
+                    || autoCycles >= AUTO_MAX_CYCLES;
+  alarmOn = computerAlarmOn || localAlarm;
 
   if (!alarmOn) muted = false;               // hết sự cố thì lần sau còi kêu lại được
-  if (soilPct >= SOIL_LOW) autoCycles = 0;   // đất đã đủ ẩm -> xóa bộ đếm
 
   if (!autoMode) return;                     // đang điều khiển tay: bỏ qua phần tự động
 
-  setLamp(isDark);                           // tối thì bật đèn, sáng thì tắt
+  unsigned long now = millis();
+  if (lastAutoPumpCheck != 0 && now - lastAutoPumpCheck < AUTO_CHECK_MS)
+    return;
+  lastAutoPumpCheck = now;
 
-  // Tưới khi: bơm đang tắt + cảm biến tốt + đất khô + đã nghỉ đủ lâu + chưa quá số đợt
+  bool temperatureAboveThreshold = pumpRuleConfigured &&
+      !isnan(temp) && temp > pumpTemperatureMaximum;
+  bool soilBelowThreshold = pumpRuleConfigured &&
+      !soilFault && soilPct < pumpSoilMoistureMinimum;
+  bool irrigationCondition = temperatureAboveThreshold || soilBelowThreshold;
+  if (pumpRuleConfigured && !irrigationCondition) autoCycles = 0;
+
   bool rested = (pumpStop == 0) || (millis() - pumpStop >= AUTO_REST_MS);
-  if (!pumpOn && !soilFault && soilPct < SOIL_LOW && rested && autoCycles < AUTO_MAX_CYCLES) {
-    setPump(true, AUTO_PUMP_MS);
+  if (!pumpOn && irrigationCondition && rested &&
+      autoCycles < AUTO_MAX_CYCLES) {
+    setPump(true, AUTO_PUMP_MS, true);
     autoCycles++;
   }
 }
@@ -179,7 +227,6 @@ void control() {
 
 // Gửi một JSON object trên mỗi dòng để WinForms lưu trực tiếp vào Supabase.
 void sendData() {
-  bool dhtFault = isnan(temp) || isnan(hum);
   Serial.print(F("{\"soil\":"));
   if (soilFault) Serial.print(F("null")); else Serial.print(soilPct);
   Serial.print(F(",\"temperature\":"));
@@ -191,27 +238,49 @@ void sendData() {
   Serial.print(F(",\"ledGreen\":")); Serial.print(ledGreenOutput ? F("true") : F("false"));
   Serial.print(F(",\"ledRed\":")); Serial.print(ledRedOutput ? F("true") : F("false"));
   Serial.print(F(",\"buzzer\":")); Serial.print(buzzerOutput ? F("true") : F("false"));
+  Serial.print(F(",\"buzzerMuted\":")); Serial.print(muted ? F("true") : F("false"));
   Serial.print(F(",\"lamp\":")); Serial.print(lampOn ? F("true") : F("false"));
+  Serial.print(F(",\"lampSupported\":true"));
   Serial.print(F(",\"auto\":")); Serial.print(autoMode ? F("true") : F("false"));
   Serial.print(F(",\"error\":"));
-  Serial.print((dhtFault || soilFault || autoCycles >= AUTO_MAX_CYCLES) ? F("true") : F("false"));
+  Serial.print(alarmOn ? F("true") : F("false"));
   Serial.println('}');
 }
 
 // Xử lý 1 lệnh nhận được. Phản hồi "OK,<lệnh>" hoặc "ERR,<lệnh>".
 void handleCommand(const char *c) {
-  if      (!strcmp(c, "PUMP_ON"))  { autoMode = false; setPump(true, MANUAL_MAX_MS); }
-  else if (!strcmp(c, "PUMP_OFF")) { autoMode = false; setPump(false); }
-  else if (!strcmp(c, "LAMP_ON"))  { autoMode = false; setLamp(true); }
-  else if (!strcmp(c, "LAMP_OFF")) { autoMode = false; setLamp(false); }
+  if      (!strcmp(c, "PUMP_ON"))  { setPump(true); }
+  else if (!strcmp(c, "PUMP_OFF")) { setPump(false); }
+  else if (!strcmp(c, "LAMP_ON"))  { lampManualOverride = true; setLamp(true); }
+  else if (!strcmp(c, "LAMP_OFF")) { lampManualOverride = true; setLamp(false); }
+  else if (!strncmp(c, "PUMP_RULE,", 10)) {
+    if (!configurePumpRule(c + 10)) {
+      Serial.println(F("ERR,PUMP_RULE_INVALID"));
+      return;
+    }
+  }
+  else if (!strcmp(c, "PUMP_RULE_OFF")) {
+    pumpRuleConfigured = false;
+    autoCycles = 0;
+    if (pumpAutomatic) setPump(false);
+  }
   else if (!strcmp(c, "LED_GREEN_ON"))  { manualGreenEnabled = true; manualGreenOn = true; }
   else if (!strcmp(c, "LED_GREEN_OFF")) { manualGreenEnabled = true; manualGreenOn = false; }
   else if (!strcmp(c, "LED_RED_ON"))    { manualRedEnabled = true; manualRedOn = true; }
   else if (!strcmp(c, "LED_RED_OFF"))   { manualRedEnabled = true; manualRedOn = false; }
   else if (!strcmp(c, "BUZZ_ON"))  { muted = false; }
   else if (!strcmp(c, "BUZZ_OFF")) { muted = true; }
-  else if (!strcmp(c, "AUTO_ON"))  { autoMode = true; autoCycles = 0; }
-  else if (!strcmp(c, "AUTO_OFF")) { autoMode = false; setPump(false); }
+  else if (!strcmp(c, "ALARM_ON"))  { computerAlarmOn = true; muted = false; }
+  else if (!strcmp(c, "ALARM_OFF")) { computerAlarmOn = false; }
+  else if (!strcmp(c, "AUTO_ON"))  {
+    autoMode = true;
+    autoCycles = 0;
+    lastAutoPumpCheck = 0;
+  }
+  else if (!strcmp(c, "AUTO_OFF")) {
+    autoMode = false;
+    if (pumpAutomatic) setPump(false);
+  }
   else if (!strcmp(c, "RAW"))      { Serial.print(F("RAW,")); Serial.println(analogRead(PIN_SOIL)); return; }
   else { Serial.print(F("ERR,")); Serial.println(c); return; }
   Serial.print(F("OK,")); Serial.println(c);
@@ -245,7 +314,6 @@ void updateOutputs() {
   ledGreenOutput = !alarmOn && (!manualGreenEnabled || manualGreenOn);
   digitalWrite(PIN_BUZZER, buzzerOutput);
   digitalWrite(PIN_LED_RED, ledRedOutput);       // cảnh báo luôn ưu tiên bật LED đỏ
-  digitalWrite(PIN_LED_GREEN, ledGreenOutput);
 }
 
 // ============================================================
@@ -256,13 +324,11 @@ void setup() {
   // để bơm không bị giật chạy một nhịp lúc cấp điện
   digitalWrite(PIN_RELAY, RELAY_ACTIVE_LOW ? HIGH : LOW);
   pinMode(PIN_RELAY, OUTPUT);
+  setPump(false);
 
   pinMode(PIN_BUZZER, OUTPUT);
   pinMode(PIN_LED_RED, OUTPUT);
-  pinMode(PIN_LED_GREEN, OUTPUT);
-  pinMode(PIN_RGB_R, OUTPUT);
-  pinMode(PIN_RGB_G, OUTPUT);
-  pinMode(PIN_RGB_B, OUTPUT);
+  pinMode(PIN_LAMP, OUTPUT);
   pinMode(PIN_LIGHT, INPUT);
   setLamp(false);
 
@@ -275,8 +341,8 @@ void setup() {
 void loop() {
   readSerial();                   // luôn kiểm tra lệnh từ máy tính
 
-  // An toàn: bơm chạy quá thời gian cho phép thì tự tắt
-  if (pumpOn && millis() - pumpStart >= pumpLimit) setPump(false);
+  // Chỉ tự tắt khi có thời hạn, ví dụ chu kỳ tưới tự động.
+  if (pumpOn && pumpLimit > 0 && millis() - pumpStart >= pumpLimit) setPump(false);
 
   // Mỗi 2 giây: đọc cảm biến -> điều khiển -> gửi dữ liệu
   if (millis() - lastRead >= READ_EVERY_MS) {
