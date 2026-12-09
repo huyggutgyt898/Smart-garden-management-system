@@ -22,6 +22,7 @@ public class UserRepository
         email AS ""Email"",
         vai_tro::text AS ""VaiTro"",
         ma_nha_kinh AS ""NhaKinhID"",
+        (SELECT ten_nha_kinh FROM public.nha_kinh WHERE ma_nha_kinh = public.nguoi_dung.ma_nha_kinh) AS ""TenNhaKinh"",
         (trang_thai = 'hoat_dong') AS ""TrangThai""";
 
     /// <exception cref="InvalidRoleException">vai_tro trong database không phải admin/ktv.</exception>
@@ -206,6 +207,9 @@ public class UserRepository
             NhaKinhID = reader.IsDBNull(greenhouseOrdinal)
                 ? null
                 : Convert.ToInt32(reader.GetInt64(greenhouseOrdinal)),
+            TenNhaKinh = reader.IsDBNull(reader.GetOrdinal("TenNhaKinh"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("TenNhaKinh")),
             TrangThai = reader.GetBoolean(reader.GetOrdinal("TrangThai"))
         };
     }

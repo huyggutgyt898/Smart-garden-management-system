@@ -3,6 +3,7 @@ namespace SmartFarm.Features.IoT.Services;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.IO.Ports;
 using System.Text;
 using System.Text.Json;
@@ -14,25 +15,42 @@ using SmartFarm.Features.IoT.Models;
 public sealed class IoTService : IDisposable
 {
     private readonly SensorDataRepository repository = new();
-    private readonly SerialPort? serialPort;
+    private SerialPort? serialPort;
     private readonly object sync = new();
     private readonly StringBuilder receiveBuffer = new();
     private bool disposed;
+    private bool connectionState;
 
     public event EventHandler<IoTReading>? ReadingReceived;
     public event EventHandler<string>? CommunicationError;
+    public event EventHandler<bool>? ConnectionChanged;
 
     public bool IsConnected => serialPort?.IsOpen == true;
-    public string? ConnectionError { get; }
+    public string? ConnectionError { get; private set; }
 
     public IoTService()
     {
+        TryConnect();
+    }
+
+    public bool TryConnect()
+    {
+        if (disposed) return false;
+
+        lock (sync)
+        {
+            if (serialPort?.IsOpen == true)
+                return true;
+
+            serialPort?.Dispose();
+            serialPort = null;
+        }
+
         string? configuredPort = Environment.GetEnvironmentVariable("SMARTFARM_COM_PORT");
         string[] candidates = string.IsNullOrWhiteSpace(configuredPort)
             ? SerialPort.GetPortNames()
             : new[] { configuredPort.Trim() };
 
-        SerialPort? connectedPort = null;
         string? connectionError = null;
         foreach (string portName in candidates)
         {
@@ -46,8 +64,17 @@ public sealed class IoTService : IDisposable
             {
                 candidate.Open();
                 candidate.DataReceived += OnDataReceived;
-                connectedPort = candidate;
-                break;
+                lock (sync)
+                {
+                    serialPort = candidate;
+                }
+                ConnectionError = null;
+                if (!connectionState)
+                {
+                    connectionState = true;
+                    ConnectionChanged?.Invoke(this, true);
+                }
+                return true;
             }
             catch (Exception ex)
             {
@@ -56,12 +83,16 @@ public sealed class IoTService : IDisposable
             }
         }
 
-        serialPort = connectedPort;
-        ConnectionError = connectedPort is null
-            ? candidates.Length == 0
-                ? "Không tìm thấy cổng COM. Hãy kết nối Arduino bằng USB."
-                : connectionError
-            : null;
+        if (candidates.Length == 0)
+            ConnectionError = "Không tìm thấy cổng COM. Hãy kết nối Arduino bằng USB.";
+        else
+            ConnectionError = connectionError;
+        if (connectionState)
+        {
+            connectionState = false;
+            ConnectionChanged?.Invoke(this, false);
+        }
+        return false;
     }
 
     public async Task<IReadOnlyList<SensorData>> LoadAsync(
@@ -88,6 +119,17 @@ public sealed class IoTService : IDisposable
             maximum,
             cancellationToken).ConfigureAwait(false);
 
+    public async Task UpdateSensorPowerStatusAsync(
+        long greenhouseId,
+        long[] sensorIds,
+        bool isOn,
+        CancellationToken cancellationToken = default) =>
+        await repository.UpdateSensorPowerStatusAsync(
+            greenhouseId,
+            sensorIds,
+            isOn,
+            cancellationToken).ConfigureAwait(false);
+
     public async Task UpdateDevicePowerStatusAsync(
         long greenhouseId,
         long[] deviceIds,
@@ -101,15 +143,13 @@ public sealed class IoTService : IDisposable
 
     public async Task UpdateDeviceStatusAsync(
         long greenhouseId,
-        string deviceType,
-        string deviceNameFragment,
+        long deviceId,
         bool isOn,
         bool isConnected,
         CancellationToken cancellationToken = default) =>
         await repository.UpdateDeviceStatusAsync(
             greenhouseId,
-            deviceType,
-            deviceNameFragment,
+            deviceId,
             isOn,
             isConnected,
             cancellationToken).ConfigureAwait(false);
@@ -120,7 +160,51 @@ public sealed class IoTService : IDisposable
         lock (sync) port = serialPort;
         if (port?.IsOpen != true)
             throw new InvalidOperationException("Chưa kết nối cổng COM Arduino.");
-        port.WriteLine(command);
+        try
+        {
+            port.WriteLine(command);
+        }
+        catch (Exception)
+        {
+            MarkDisconnected();
+            throw;
+        }
+    }
+
+    public bool ProbeConnection()
+    {
+        if (!IsConnected)
+            return TryConnect();
+
+        return true;
+    }
+
+    private void MarkDisconnected()
+    {
+        SerialPort? disconnectedPort;
+        lock (sync)
+        {
+            disconnectedPort = serialPort;
+            serialPort = null;
+        }
+
+        if (disconnectedPort is not null)
+        {
+            disconnectedPort.DataReceived -= OnDataReceived;
+            try
+            {
+                if (disconnectedPort.IsOpen) disconnectedPort.Close();
+            }
+            catch
+            {
+            }
+            disconnectedPort.Dispose();
+        }
+
+        receiveBuffer.Clear();
+        connectionState = false;
+        ConnectionError = "Mất kết nối Arduino. Đang chờ Arduino kết nối lại.";
+        ConnectionChanged?.Invoke(this, false);
     }
 
     public void Dispose()
@@ -165,6 +249,8 @@ public sealed class IoTService : IDisposable
         }
         catch (Exception ex)
         {
+            if (ex is IOException or UnauthorizedAccessException)
+                MarkDisconnected();
             CommunicationError?.Invoke(this, ex.Message);
         }
     }

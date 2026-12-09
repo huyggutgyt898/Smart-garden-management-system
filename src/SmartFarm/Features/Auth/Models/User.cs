@@ -12,6 +12,7 @@ public class User
     public string Email { get; init; } = string.Empty;
     public RoleEnum VaiTro { get; init; }
     public int? NhaKinhID { get; init; }
+    public string? TenNhaKinh { get; init; }
     public bool TrangThai { get; init; }
 
     public string RoleDisplayName => VaiTro.ToDisplayName();
@@ -28,6 +29,7 @@ public class User
         Email = Email,
         VaiTro = VaiTro,
         NhaKinhID = NhaKinhID,
+        TenNhaKinh = TenNhaKinh,
         TrangThai = TrangThai
     };
 }

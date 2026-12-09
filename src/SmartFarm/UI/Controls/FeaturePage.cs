@@ -157,7 +157,9 @@ public static class FeaturePage
         if (user is null) return string.Empty;
         if (user.IsAdmin) return "Phạm vi: Tất cả nhà kính";
         return user.NhaKinhID is int id
-            ? "Phạm vi: Nhà kính #" + id
+            ? "Phạm vi: " + (string.IsNullOrWhiteSpace(user.TenNhaKinh)
+                ? "Nhà kính #" + id
+                : user.TenNhaKinh)
             : "Bạn chưa được phân công nhà kính.";
     }
 }

@@ -931,12 +931,12 @@ partial class IoTDashboardForm
         this.lblCameraSubtitle.Name = "lblCameraSubtitle";
         this.lblCameraSubtitle.Size = new System.Drawing.Size(1132, 22);
         this.lblCameraSubtitle.TabIndex = 1;
-        this.lblCameraSubtitle.Text = "Ảnh minh họa · camera chưa kết nối trực tiếp.";
+        this.lblCameraSubtitle.Text = "Đang kết nối với camera máy tính...";
         this.lblCameraSubtitle.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
         //
         // picCamera
         //
-        this.picCamera.AccessibleName = "Ảnh minh họa khu vườn; camera chưa kết nối";
+        this.picCamera.AccessibleName = "Luồng video trực tiếp từ camera máy tính";
         this.picCamera.BackColor = System.Drawing.Color.FromArgb(243, 250, 253);
         this.picCamera.Location = new System.Drawing.Point(18, 72);
         this.picCamera.Name = "picCamera";

@@ -249,7 +249,8 @@ void sendData() {
 
 // Xử lý 1 lệnh nhận được. Phản hồi "OK,<lệnh>" hoặc "ERR,<lệnh>".
 void handleCommand(const char *c) {
-  if      (!strcmp(c, "PUMP_ON"))  { setPump(true); }
+  if      (!strcmp(c, "PING"))     { Serial.println(F("OK,PING")); return; }
+  else if (!strcmp(c, "PUMP_ON"))  { setPump(true); }
   else if (!strcmp(c, "PUMP_OFF")) { setPump(false); }
   else if (!strcmp(c, "LAMP_ON"))  { lampManualOverride = true; setLamp(true); }
   else if (!strcmp(c, "LAMP_OFF")) { lampManualOverride = true; setLamp(false); }
