@@ -1,29 +1,49 @@
-﻿
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
 using System.Threading;
+using System.Threading.Tasks;
+
 namespace SmartFarm.Features.AI.Services
 {
     public class SmartFarmAIClient
     {
         private static readonly HttpClient client = new HttpClient
         {
-            Timeout = TimeSpan.FromMinutes(4)
+            Timeout = TimeSpan.FromMinutes(12)
         };
 
-        // Thay bằng địa chỉ HTTPS thực tế của backend
-        private readonly string baseUrl = "https://localhost:7023";
+        // Địa chỉ backend: đặt biến môi trường SMARTFARM_AI_URL để đổi, mặc định https://localhost:7023
+        private readonly string baseUrl =
+            (Environment.GetEnvironmentVariable("SMARTFARM_AI_URL")
+                ?? "https://localhost:7023").TrimEnd('/');
 
+        /// <summary>Một lượt hội thoại gửi kèm. Role: "user" hoặc "assistant".</summary>
+        public sealed record ChatTurn(string Role, string Content);
+
+        public Task<string> ChatAsync(
+            string question,
+            CancellationToken cancellationToken = default) =>
+            ChatAsync(question, null, null, cancellationToken);
 
         public async Task<string> ChatAsync(
             string question,
+            IEnumerable<ChatTurn>? history,
+            string? farmContext,
             CancellationToken cancellationToken = default)
         {
-            var data = new { question };
+            var data = new
+            {
+                question,
+                messages = (history ?? Enumerable.Empty<ChatTurn>())
+                    .Select(h => new { role = h.Role, content = h.Content })
+                    .ToArray(),
+                context = farmContext
+            };
 
             using var content = new StringContent(
                 JsonSerializer.Serialize(data),
@@ -46,7 +66,6 @@ namespace SmartFarm.Features.AI.Services
                 .GetProperty("answer")
                 .GetString() ?? "";
         }
-
 
         public async Task<string> AnalyzeImageAsync(string imagePath)
         {

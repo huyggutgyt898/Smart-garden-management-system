@@ -1,4 +1,4 @@
-﻿using OpenCvSharp;
+using OpenCvSharp;
 using OpenCvSharp.Extensions;
 using SmartFarm.Features.AI.Services;
 using System;
@@ -251,6 +251,8 @@ namespace SmartFarm.Features.AI.Views
 
                     string result =
                         await aiClient.AnalyzeImageAsync(tempPath);
+
+                    await AiHistoryService.LogImageAnalysisAsync(imageBytes, result);
 
                     richTextBox1.Text =
                         "KẾT QUẢ PHÂN TÍCH GROK AI\n\n" + result;

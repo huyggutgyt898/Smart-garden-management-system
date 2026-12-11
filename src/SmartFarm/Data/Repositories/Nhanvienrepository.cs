@@ -24,28 +24,28 @@ public sealed class NhanVienRepository
     private readonly UserRepository users;
 
     private const string EmployeeColumns = @"
-        u.""NguoiDungID"", u.""HoTen"", u.""TenDangNhap"", u.""Email"",
-        u.""SoDienThoai"", u.""VaiTro""::text AS ""VaiTro"", u.""TrangThai"",
-        u.""NhaKinhID"", g.""TenNhaKinh""";
+        u.ma_nguoi_dung::integer AS ""NguoiDungID"", u.ho_va_ten AS ""HoTen"", u.ten_dang_nhap AS ""TenDangNhap"", u.email AS ""Email"",
+        u.so_dien_thoai AS ""SoDienThoai"", u.vai_tro::text AS ""VaiTro"", (u.trang_thai = 'hoat_dong') AS ""TrangThai"",
+        u.ma_nha_kinh::integer AS ""NhaKinhID"", g.ten_nha_kinh AS ""TenNhaKinh""";
 
     private const string EmployeeFrom = @"
-        FROM public.""NguoiDung"" AS u
-        LEFT JOIN public.""NhaKinh"" AS g ON g.""NhaKinhID"" = u.""NhaKinhID""";
+        FROM public.nguoi_dung AS u
+        LEFT JOIN public.nha_kinh AS g ON g.ma_nha_kinh = u.ma_nha_kinh";
 
     private const string EmployeeFilter = @"
         WHERE (@keyword IS NULL
-               OR u.""HoTen"" ILIKE @keyword OR u.""TenDangNhap"" ILIKE @keyword
-               OR u.""Email"" ILIKE @keyword OR u.""SoDienThoai"" ILIKE @keyword
-               OR g.""TenNhaKinh"" ILIKE @keyword)
-          AND (@roles IS NULL OR u.""VaiTro""::text = ANY(@roles))
-          AND (@active IS NULL OR u.""TrangThai"" = @active)
-          AND (@greenhouseId IS NULL OR u.""NhaKinhID"" = @greenhouseId
-               OR EXISTS (SELECT 1 FROM public.""NhaKinh"" AS managed
-                          WHERE managed.""NhaKinhID"" = @greenhouseId
-                            AND managed.""AdminID"" = u.""NguoiDungID""))
+               OR u.ho_va_ten ILIKE @keyword OR u.ten_dang_nhap ILIKE @keyword
+               OR u.email ILIKE @keyword OR u.so_dien_thoai ILIKE @keyword
+               OR g.ten_nha_kinh ILIKE @keyword)
+          AND (@roles IS NULL OR u.vai_tro::text = ANY(@roles))
+          AND (@active IS NULL OR (u.trang_thai = 'hoat_dong') = @active)
+          AND (@greenhouseId IS NULL OR u.ma_nha_kinh = @greenhouseId
+               OR EXISTS (SELECT 1 FROM public.nha_kinh AS managed
+                          WHERE managed.ma_nha_kinh = @greenhouseId
+                            AND managed.ma_quan_tri_vien = u.ma_nguoi_dung))
           AND (@assigned IS NULL
-               OR (u.""VaiTro""::text = ANY(@technicianRoles)
-                   AND (u.""NhaKinhID"" IS NOT NULL) = @assigned))";
+               OR (u.vai_tro::text = ANY(@technicianRoles)
+                   AND (u.ma_nha_kinh IS NOT NULL) = @assigned))";
 
     public NhanVienRepository() : this(new UserRepository()) { }
 
@@ -85,7 +85,7 @@ public sealed class NhanVienRepository
 
         var items = new List<EmployeeListItem>();
         string sql = "SELECT " + EmployeeColumns + EmployeeFrom + EmployeeFilter + @"
-            ORDER BY u.""HoTen"", u.""NguoiDungID""
+            ORDER BY u.ho_va_ten, u.ma_nguoi_dung
             LIMIT @limit OFFSET @offset;";
         await using (var command = new NpgsqlCommand(sql, connection, transaction))
         {
@@ -195,11 +195,11 @@ public sealed class NhanVienRepository
         if (duplicate != EmployeeWriteStatus.None) return new(duplicate);
         string roleLabel = (await GetRoleLabelsAsync(connection, transaction, RoleEnum.Technician, cancellationToken).ConfigureAwait(false))[0];
         const string sql = @"
-            INSERT INTO public.""NguoiDung""
-                (""HoTen"", ""TenDangNhap"", ""Email"", ""SoDienThoai"", ""VaiTro"",
-                 ""TrangThai"", ""MatKhauHash"", ""NhaKinhID"")
-            VALUES (@name, @username, @email, @phone, @role, @active, @hash, NULL)
-            RETURNING ""NguoiDungID"";";
+            INSERT INTO public.nguoi_dung
+                (ho_va_ten, ten_dang_nhap, email, so_dien_thoai, vai_tro,
+                 trang_thai, mat_khau_hash, ma_nha_kinh)
+            VALUES (@name, @username, @email, @phone, @role, @activeStatus, @hash, NULL)
+            RETURNING ma_nguoi_dung::integer;";
         try
         {
             await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -208,7 +208,7 @@ public sealed class NhanVienRepository
             AddParameter(command, "email", NpgsqlDbType.Varchar, email);
             AddParameter(command, "phone", NpgsqlDbType.Varchar, phone);
             AddParameter(command, "role", NpgsqlDbType.Unknown, roleLabel);
-            AddParameter(command, "active", NpgsqlDbType.Boolean, isActive);
+            AddParameter(command, "activeStatus", NpgsqlDbType.Varchar, isActive ? "hoat_dong" : "tam_khoa");
             AddParameter(command, "hash", NpgsqlDbType.Varchar, passwordHash);
             object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             int id = value is int generatedId && generatedId > 0
@@ -248,9 +248,9 @@ public sealed class NhanVienRepository
             connection, transaction, null, email, employeeId, cancellationToken).ConfigureAwait(false);
         if (duplicate != EmployeeWriteStatus.None) return new(duplicate, employeeId);
         const string sql = @"
-            UPDATE public.""NguoiDung""
-            SET ""HoTen"" = @name, ""Email"" = @email, ""SoDienThoai"" = @phone
-            WHERE ""NguoiDungID"" = @id;";
+            UPDATE public.nguoi_dung
+            SET ho_va_ten = @name, email = @email, so_dien_thoai = @phone
+            WHERE ma_nguoi_dung = @id;";
         try
         {
             await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -304,9 +304,9 @@ public sealed class NhanVienRepository
                     return new(EmployeeWriteStatus.ManagerHandoverRequired, employeeId);
             }
         }
-        const string sql = @"UPDATE public.""NguoiDung"" SET ""TrangThai"" = @active WHERE ""NguoiDungID"" = @id;";
+        const string sql = @"UPDATE public.nguoi_dung SET trang_thai = @activeStatus WHERE ma_nguoi_dung = @id;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
-        AddParameter(command, "active", NpgsqlDbType.Boolean, isActive);
+        AddParameter(command, "activeStatus", NpgsqlDbType.Varchar, isActive ? "hoat_dong" : "tam_khoa");
         AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
         int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         if (affected != 1) return new(EmployeeWriteStatus.Conflict, employeeId);
@@ -348,7 +348,7 @@ public sealed class NhanVienRepository
             return new(EmployeeWriteStatus.AssignmentHandoverRequired, employeeId);
         string roleLabel = (await GetRoleLabelsAsync(connection, transaction, newRole, cancellationToken).ConfigureAwait(false))[0];
         await using var command = new NpgsqlCommand(
-            @"UPDATE public.""NguoiDung"" SET ""VaiTro"" = @role WHERE ""NguoiDungID"" = @id;", connection, transaction);
+            @"UPDATE public.nguoi_dung SET vai_tro = @role WHERE ma_nguoi_dung = @id;", connection, transaction);
         AddParameter(command, "role", NpgsqlDbType.Unknown, roleLabel);
         AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
         if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
@@ -383,7 +383,7 @@ public sealed class NhanVienRepository
             return new(EmployeeWriteStatus.AssignmentHandoverRequired, employeeId);
         if (await HasReferencesAsync(connection, transaction, employeeId, cancellationToken).ConfigureAwait(false))
             return new(EmployeeWriteStatus.ReferencedData, employeeId);
-        const string sql = @"DELETE FROM public.""NguoiDung"" WHERE ""NguoiDungID"" = @id;";
+        const string sql = @"DELETE FROM public.nguoi_dung WHERE ma_nguoi_dung = @id;";
         try
         {
             await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -429,7 +429,7 @@ public sealed class NhanVienRepository
             IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
         await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
         await using (var exists = new NpgsqlCommand(
-            @"SELECT 1 FROM public.""NguoiDung"" WHERE ""NguoiDungID"" = @id;", connection, transaction))
+            @"SELECT 1 FROM public.nguoi_dung WHERE ma_nguoi_dung = @id;", connection, transaction))
         {
             AddParameter(exists, "id", NpgsqlDbType.Integer, employeeId);
             if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
@@ -461,7 +461,7 @@ public sealed class NhanVienRepository
         bool forUpdate, CancellationToken cancellationToken)
     {
         // Chỉ khóa u, không khóa phía nullable của LEFT JOIN.
-        string sql = "SELECT " + EmployeeColumns + EmployeeFrom + @" WHERE u.""NguoiDungID"" = @id"
+        string sql = "SELECT " + EmployeeColumns + EmployeeFrom + @" WHERE u.ma_nguoi_dung = @id"
             + (forUpdate ? " FOR UPDATE OF u;" : ";");
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
@@ -491,10 +491,11 @@ public sealed class NhanVienRepository
         NpgsqlConnection connection, NpgsqlTransaction transaction, int employeeId, CancellationToken cancellationToken)
     {
         const string sql = @"
-            SELECT g.""NhaKinhID"", g.""TenNhaKinh"", g.""ViTri"", g.""AdminID"", u.""HoTen"" AS ""TenNguoiQuanLy""
-            FROM public.""NhaKinh"" AS g
-            JOIN public.""NguoiDung"" AS u ON u.""NguoiDungID"" = g.""AdminID""
-            WHERE g.""AdminID"" = @id ORDER BY g.""TenNhaKinh"", g.""NhaKinhID"";";
+            SELECT g.ma_nha_kinh::integer AS ""NhaKinhID"", g.ten_nha_kinh AS ""TenNhaKinh"", g.vi_tri AS ""ViTri"",
+                   g.ma_quan_tri_vien::integer AS ""AdminID"", u.ho_va_ten AS ""TenNguoiQuanLy""
+            FROM public.nha_kinh AS g
+            JOIN public.nguoi_dung AS u ON u.ma_nguoi_dung = g.ma_quan_tri_vien
+            WHERE g.ma_quan_tri_vien = @id ORDER BY g.ten_nha_kinh, g.ma_nha_kinh;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
         var items = new List<GardenDto>();
@@ -517,12 +518,12 @@ public sealed class NhanVienRepository
         NpgsqlConnection connection, NpgsqlTransaction transaction, int employeeId, CancellationToken cancellationToken)
     {
         const string sql = @"
-            SELECT EXISTS (SELECT 1 FROM public.""CongViec""
-                           WHERE ""NguoiTaoID"" = @id OR ""NguoiNhanID"" = @id OR ""NguoiDuyetID"" = @id)
-                OR EXISTS (SELECT 1 FROM public.""NhatKySinhTruong"" WHERE ""NguoiGhiID"" = @id)
-                OR EXISTS (SELECT 1 FROM public.""CanhBao"" WHERE ""NguoiXuLyID"" = @id)
-                OR EXISTS (SELECT 1 FROM public.""AIRequest"" WHERE ""NguoiDungID"" = @id)
-                OR EXISTS (SELECT 1 FROM public.""NhaKinh"" WHERE ""AdminID"" = @id);";
+            SELECT EXISTS (SELECT 1 FROM public.cong_viec
+                           WHERE ma_nguoi_tao = @id OR ma_nguoi_thuc_hien = @id)
+                OR EXISTS (SELECT 1 FROM public.nhat_ky_sinh_truong WHERE ma_nguoi_ghi = @id)
+                OR EXISTS (SELECT 1 FROM public.canh_bao WHERE ma_nguoi_xu_ly = @id)
+                OR EXISTS (SELECT 1 FROM public.yeu_cau_ai WHERE ma_nguoi_dung = @id)
+                OR EXISTS (SELECT 1 FROM public.nha_kinh WHERE ma_quan_tri_vien = @id);";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddParameter(command, "id", NpgsqlDbType.Integer, employeeId);
         object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -534,10 +535,10 @@ public sealed class NhanVienRepository
     {
         // RoleMapper dùng chung với Auth; không hardcode một nhãn enum duy nhất trong WHERE.
         const string sql = @"
-            SELECT ""VaiTro""::text AS ""VaiTro"", COUNT(*) AS ""SoLuong""
-            FROM public.""NguoiDung""
-            WHERE ""TrangThai"" = TRUE AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId)
-            GROUP BY ""VaiTro"";";
+            SELECT vai_tro::text AS ""VaiTro"", COUNT(*) AS ""SoLuong""
+            FROM public.nguoi_dung
+            WHERE trang_thai = 'hoat_dong' AND (@excludeId IS NULL OR ma_nguoi_dung <> @excludeId)
+            GROUP BY vai_tro;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddParameter(command, "excludeId", NpgsqlDbType.Integer, excludeEmployeeId);
         long count = 0;
@@ -559,12 +560,12 @@ public sealed class NhanVienRepository
         // Không dùng FindByUsername/FindByEmail vì các hàm Auth đó chọn cả hash không cần thiết ở đây.
         const string sql = @"
             SELECT
-                EXISTS (SELECT 1 FROM public.""NguoiDung""
-                        WHERE @username IS NOT NULL AND LOWER(""TenDangNhap"") = LOWER(@username)
-                          AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId)),
-                EXISTS (SELECT 1 FROM public.""NguoiDung""
-                        WHERE LOWER(""Email"") = LOWER(@email)
-                          AND (@excludeId IS NULL OR ""NguoiDungID"" <> @excludeId));";
+                EXISTS (SELECT 1 FROM public.nguoi_dung
+                        WHERE @username IS NOT NULL AND LOWER(ten_dang_nhap) = LOWER(@username)
+                          AND (@excludeId IS NULL OR ma_nguoi_dung <> @excludeId)),
+                EXISTS (SELECT 1 FROM public.nguoi_dung
+                        WHERE LOWER(email) = LOWER(@email)
+                          AND (@excludeId IS NULL OR ma_nguoi_dung <> @excludeId));";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddParameter(command, "username", NpgsqlDbType.Varchar, username);
         AddParameter(command, "email", NpgsqlDbType.Varchar, email);
@@ -581,14 +582,14 @@ public sealed class NhanVienRepository
     {
         // Gọi SAU Rollback: không chạy truy vấn trên transaction đang aborted, không đọc/log Detail.
         // Lấy tên cột từ catalog thay vì đoán tên constraint hoặc phân tích thông báo có dữ liệu nhập.
-        if (exception.SchemaName != "public" || exception.TableName != "NguoiDung"
+        if (exception.SchemaName != "public" || exception.TableName != "nguoi_dung"
             || string.IsNullOrEmpty(exception.ConstraintName)) return null;
         const string sql = @"
             SELECT a.attname
             FROM pg_catalog.pg_constraint AS c
             CROSS JOIN LATERAL unnest(c.conkey) AS key_column(attnum)
             JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = key_column.attnum
-            WHERE c.conrelid = 'public.""NguoiDung""'::regclass AND c.contype = 'u' AND c.conname = @constraint;";
+            WHERE c.conrelid = 'public.nguoi_dung'::regclass AND c.contype = 'u' AND c.conname = @constraint;";
         await using var command = new NpgsqlCommand(sql, connection);
         AddParameter(command, "constraint", NpgsqlDbType.Text, exception.ConstraintName);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -597,8 +598,8 @@ public sealed class NhanVienRepository
         if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
         return column switch
         {
-            "TenDangNhap" => EmployeeWriteStatus.DuplicateUsername,
-            "Email" => EmployeeWriteStatus.DuplicateEmail,
+            "ten_dang_nhap" => EmployeeWriteStatus.DuplicateUsername,
+            "email" => EmployeeWriteStatus.DuplicateEmail,
             _ => null
         };
     }
@@ -606,13 +607,13 @@ public sealed class NhanVienRepository
     private static async Task<string[]> GetRoleLabelsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, RoleEnum role, CancellationToken cancellationToken)
     {
-        // VaiTro USER-DEFINED: dò mọi nhãn tương ứng để lọc đúng và chọn nhãn thật khi ghi.
+        // VaiTro USER-DEFINED hoặc varchar: dò nhãn enum nếu có; nếu không có thì dùng nhãn chuẩn Supabase.
         const string sql = @"
             SELECT e.enumlabel
             FROM pg_catalog.pg_attribute AS a
             JOIN pg_catalog.pg_enum AS e ON e.enumtypid = a.atttypid
-            WHERE a.attrelid = 'public.""NguoiDung""'::regclass
-              AND a.attname = 'VaiTro' AND NOT a.attisdropped
+            WHERE a.attrelid = 'public.nguoi_dung'::regclass
+              AND a.attname = 'vai_tro' AND NOT a.attisdropped
             ORDER BY e.enumsortorder;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         var labels = new List<string>();
@@ -623,7 +624,7 @@ public sealed class NhanVienRepository
             if (RoleMapper.TryParse(label, out RoleEnum mapped) && mapped == role) labels.Add(label);
         }
         if (labels.Count == 0)
-            throw new InvalidOperationException("Kiểu VaiTro trong database không có nhãn enum phù hợp với vai trò yêu cầu.");
+            return role == RoleEnum.Admin ? new[] { "admin", "Admin" } : new[] { "ktv", "Technician" };
         return labels.ToArray();
     }
 

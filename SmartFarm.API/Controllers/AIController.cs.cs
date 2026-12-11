@@ -1,4 +1,4 @@
-﻿
+
 using Microsoft.AspNetCore.Mvc;
 using SmartFarm.API.Services;
 using SmartFarm.API.Models;
@@ -33,8 +33,10 @@ public class AIController : ControllerBase
             });
         }
 
-        string result = await _grok.AskAsync(
-            request.Question
+        string result = await _grok.ChatAsync(
+            request.Question,
+            request.Messages,
+            request.Context
         );
 
         return Ok(new ChatResponse

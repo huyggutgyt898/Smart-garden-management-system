@@ -1,4 +1,4 @@
-﻿
+
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 
@@ -11,8 +11,12 @@ namespace SmartFarm.API.Models
         [StringLength(4000)]
         public string Question { get; set; } = string.Empty;
 
-        // Danh sách tin nhắn trong phiên hiện tại
+        // Danh sách tin nhắn trước đó trong phiên hiện tại (không gồm Question)
         public List<ChatMessage> Messages { get; set; } = new();
+
+        // Dữ liệu nhà kính do ứng dụng gửi lên (đã lọc theo quyền người dùng)
+        [StringLength(20000)]
+        public string? Context { get; set; }
     }
 
     public class ChatMessage

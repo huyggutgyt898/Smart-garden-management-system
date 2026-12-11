@@ -19,23 +19,23 @@ public class UserRepository
 {
     // VaiTro là USER-DEFINED enum của PostgreSQL => ép sang text để nhận chuỗi rồi map an toàn trong C#.
     private const string SelectColumns = @"
-        ""NguoiDungID"",
-        ""HoTen"",
-        ""TenDangNhap"",
-        ""MatKhauHash"",
-        ""Email"",
-        ""VaiTro""::text AS ""VaiTro"",
-        ""NhaKinhID"",
-        ""TrangThai""";
+        ma_nguoi_dung::integer AS ""NguoiDungID"",
+        ho_va_ten AS ""HoTen"",
+        ten_dang_nhap AS ""TenDangNhap"",
+        mat_khau_hash AS ""MatKhauHash"",
+        email AS ""Email"",
+        vai_tro::text AS ""VaiTro"",
+        ma_nha_kinh::integer AS ""NhaKinhID"",
+        (trang_thai = 'hoat_dong') AS ""TrangThai""";
 
     /// <exception cref="InvalidRoleException">VaiTro trong database không phải Admin/Technician.</exception>
     public async Task<User?> FindByUsernameAsync(string username, CancellationToken cancellationToken = default)
     {
         const string sql = @"
             SELECT " + SelectColumns + @"
-            FROM public.""NguoiDung""
-            WHERE LOWER(""TenDangNhap"") = LOWER(@username)
-            ORDER BY (""TenDangNhap"" = @username) DESC
+            FROM public.nguoi_dung
+            WHERE LOWER(ten_dang_nhap) = LOWER(@username)
+            ORDER BY (ten_dang_nhap = @username) DESC
             LIMIT 1;";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -50,8 +50,8 @@ public class UserRepository
     {
         const string sql = @"
             SELECT " + SelectColumns + @"
-            FROM public.""NguoiDung""
-            WHERE ""NguoiDungID"" = @id
+            FROM public.nguoi_dung
+            WHERE ma_nguoi_dung = @id
             LIMIT 1;";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -65,9 +65,11 @@ public class UserRepository
     public async Task<User?> FindSessionUserByIdAsync(int userId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-            SELECT ""NguoiDungID"", ""HoTen"", ""TenDangNhap"", ""Email"",
-                   ""VaiTro""::text AS ""VaiTro"", ""NhaKinhID"", ""TrangThai""
-            FROM public.""NguoiDung"" WHERE ""NguoiDungID"" = @id;";
+            SELECT ma_nguoi_dung::integer AS ""NguoiDungID"", ho_va_ten AS ""HoTen"",
+                   ten_dang_nhap AS ""TenDangNhap"", email AS ""Email"",
+                   vai_tro::text AS ""VaiTro"", ma_nha_kinh::integer AS ""NhaKinhID"",
+                   (trang_thai = 'hoat_dong') AS ""TrangThai""
+            FROM public.nguoi_dung WHERE ma_nguoi_dung = @id;";
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Integer) { Value = userId });
@@ -78,9 +80,9 @@ public class UserRepository
     public async Task<bool> UpdatePasswordHashAsync(int userId, string newPasswordHash, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-            UPDATE public.""NguoiDung""
-            SET ""MatKhauHash"" = @hash
-            WHERE ""NguoiDungID"" = @id AND ""TrangThai"" = TRUE;";
+            UPDATE public.nguoi_dung
+            SET mat_khau_hash = @hash
+            WHERE ma_nguoi_dung = @id AND trang_thai = 'hoat_dong';";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection);
@@ -93,13 +95,13 @@ public class UserRepository
 
     public async Task<bool> UsernameExistsAsync(string username, CancellationToken cancellationToken = default)
     {
-        const string sql = @"SELECT EXISTS (SELECT 1 FROM public.""NguoiDung"" WHERE LOWER(""TenDangNhap"") = LOWER(@v));";
+        const string sql = @"SELECT EXISTS (SELECT 1 FROM public.nguoi_dung WHERE LOWER(ten_dang_nhap) = LOWER(@v));";
         return await ExistsAsync(sql, username, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> EmailExistsAsync(string email, CancellationToken cancellationToken = default)
     {
-        const string sql = @"SELECT EXISTS (SELECT 1 FROM public.""NguoiDung"" WHERE LOWER(""Email"") = LOWER(@v));";
+        const string sql = @"SELECT EXISTS (SELECT 1 FROM public.nguoi_dung WHERE LOWER(email) = LOWER(@v));";
         return await ExistsAsync(sql, email, cancellationToken).ConfigureAwait(false);
     }
 
@@ -108,9 +110,9 @@ public class UserRepository
     {
         const string sql = @"
             SELECT " + SelectColumns + @"
-            FROM public.""NguoiDung""
-            WHERE LOWER(""Email"") = LOWER(@email)
-            ORDER BY ""NguoiDungID""
+            FROM public.nguoi_dung
+            WHERE LOWER(email) = LOWER(@email)
+            ORDER BY ma_nguoi_dung
             LIMIT 1;";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -136,8 +138,8 @@ public class UserRepository
         // UNIQUE phân biệt hoa/thường không đủ để bảo vệ danh tính dùng trong Login.
         await LockAccountWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
         await using (var duplicate = new NpgsqlCommand(@"
-            SELECT EXISTS (SELECT 1 FROM public.""NguoiDung""
-                WHERE LOWER(""TenDangNhap"") = LOWER(@username) OR LOWER(""Email"") = LOWER(@email));", connection, transaction))
+            SELECT EXISTS (SELECT 1 FROM public.nguoi_dung
+                WHERE LOWER(ten_dang_nhap) = LOWER(@username) OR LOWER(email) = LOWER(@email));", connection, transaction))
         {
             duplicate.Parameters.Add(new NpgsqlParameter("username", NpgsqlDbType.Varchar) { Value = username });
             duplicate.Parameters.Add(new NpgsqlParameter("email", NpgsqlDbType.Varchar) { Value = email });
@@ -147,11 +149,11 @@ public class UserRepository
         string roleLabel = await ResolveTechnicianRoleLabelAsync(connection, cancellationToken, transaction).ConfigureAwait(false);
 
         string sql = @"
-            INSERT INTO public.""NguoiDung""
-                (""HoTen"", ""TenDangNhap"", ""MatKhauHash"", ""Email"", ""VaiTro"", ""TrangThai"")
+            INSERT INTO public.nguoi_dung
+                (ho_va_ten, ten_dang_nhap, mat_khau_hash, email, vai_tro, trang_thai)
             VALUES
-                (@fullName, @username, @hash, @email, @role, TRUE)
-            RETURNING ""NguoiDungID"";";
+                (@fullName, @username, @hash, @email, @role, 'hoat_dong')
+            RETURNING ma_nguoi_dung::integer;";
 
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("fullName", NpgsqlDbType.Varchar) { Value = fullName });
@@ -172,7 +174,7 @@ public class UserRepository
         CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            @"LOCK TABLE public.""NguoiDung"" IN EXCLUSIVE MODE;", connection, transaction);
+            @"LOCK TABLE public.nguoi_dung IN EXCLUSIVE MODE;", connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -188,8 +190,8 @@ public class UserRepository
             throw new ArgumentOutOfRangeException(nameof(greenhouseId));
 
         string sql = TechnicianAssignmentSelect + @"
-            WHERE u.""NhaKinhID"" = @greenhouseId
-            ORDER BY u.""HoTen"", u.""NguoiDungID"";";
+            WHERE u.ma_nha_kinh = @greenhouseId
+            ORDER BY u.ho_va_ten, u.ma_nguoi_dung;";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
@@ -212,8 +214,8 @@ public class UserRepository
         int actingUserId, CancellationToken cancellationToken = default)
     {
         string sql = TechnicianAssignmentSelect + @"
-            WHERE u.""TrangThai"" = TRUE
-            ORDER BY u.""HoTen"", u.""NguoiDungID"";";
+            WHERE u.trang_thai = 'hoat_dong'
+            ORDER BY u.ho_va_ten, u.ma_nguoi_dung;";
 
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
@@ -321,11 +323,11 @@ public class UserRepository
     }
 
     private const string TechnicianAssignmentSelect = @"
-        SELECT u.""NguoiDungID"", u.""HoTen"", u.""TenDangNhap"",
-               u.""VaiTro""::text AS ""VaiTro"", u.""TrangThai"", u.""NhaKinhID"",
-               g.""TenNhaKinh""
-        FROM public.""NguoiDung"" AS u
-        LEFT JOIN public.""NhaKinh"" AS g ON g.""NhaKinhID"" = u.""NhaKinhID""";
+        SELECT u.ma_nguoi_dung::integer AS ""NguoiDungID"", u.ho_va_ten AS ""HoTen"", u.ten_dang_nhap AS ""TenDangNhap"",
+               u.vai_tro::text AS ""VaiTro"", (u.trang_thai = 'hoat_dong') AS ""TrangThai"", u.ma_nha_kinh::integer AS ""NhaKinhID"",
+               g.ten_nha_kinh AS ""TenNhaKinh""
+        FROM public.nguoi_dung AS u
+        LEFT JOIN public.nha_kinh AS g ON g.ma_nha_kinh = u.ma_nha_kinh";
 
     private static async Task<IReadOnlyList<TechnicianAssignmentItem>> ReadTechnicianAssignmentsAsync(
         NpgsqlCommand command, CancellationToken cancellationToken)
@@ -382,7 +384,7 @@ public class UserRepository
         if (change != TechnicianAssignmentChange.Assigned)
         {
             await using var taskLock = new NpgsqlCommand(
-                @"LOCK TABLE public.""CongViec"" IN SHARE MODE;", connection, transaction);
+                @"LOCK TABLE public.cong_viec IN SHARE MODE;", connection, transaction);
             await taskLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         await RequireAccessAsync(connection, transaction, actingAdminId, Permission.ManageGreenhouses,
@@ -454,14 +456,14 @@ public class UserRepository
     {
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(UserAssignmentSelect +
-            @" WHERE ""NguoiDungID"" = @userId;", connection);
+            @" WHERE ma_nguoi_dung = @userId;", connection);
         command.Parameters.Add(new NpgsqlParameter("userId", NpgsqlDbType.Integer) { Value = userId });
         return await ReadUserAssignmentInfoAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
     private const string UserAssignmentSelect = @"
-        SELECT ""NguoiDungID"", ""VaiTro""::text AS ""VaiTro"", ""TrangThai"", ""NhaKinhID""
-        FROM public.""NguoiDung""";
+        SELECT ma_nguoi_dung::integer AS ""NguoiDungID"", vai_tro::text AS ""VaiTro"", (trang_thai = 'hoat_dong') AS ""TrangThai"", ma_nha_kinh::integer AS ""NhaKinhID""
+        FROM public.nguoi_dung";
 
     /// <summary>
     /// Guard dùng chung bởi hai Repository. FOR SHARE giữ quyền/trạng thái/phân công của actor
@@ -472,7 +474,7 @@ public class UserRepository
         Permission permission, int? greenhouseId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(UserAssignmentSelect +
-            @" WHERE ""NguoiDungID"" = @userId FOR SHARE;", connection, transaction);
+            @" WHERE ma_nguoi_dung = @userId FOR SHARE;", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("userId", NpgsqlDbType.Integer) { Value = userId });
         UserAssignmentInfo? actor = await ReadUserAssignmentInfoAsync(command, cancellationToken).ConfigureAwait(false);
         if (actor is null || !actor.TrangThai)
@@ -515,10 +517,10 @@ public class UserRepository
         CancellationToken cancellationToken)
     {
         const string sql = @"
-            SELECT ""TrangThai""::text AS ""TrangThai"", COUNT(*)::integer AS ""SoLuong""
-            FROM public.""CongViec""
-            WHERE ""NguoiNhanID"" = @technicianId AND ""NhaKinhID"" = @greenhouseId
-            GROUP BY ""TrangThai"";";
+            SELECT trang_thai::text AS ""TrangThai"", COUNT(*)::integer AS ""SoLuong""
+            FROM public.cong_viec
+            WHERE ma_nguoi_thuc_hien = @technicianId AND ma_nha_kinh = @greenhouseId
+            GROUP BY trang_thai;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("technicianId", NpgsqlDbType.Integer) { Value = technicianId });
         command.Parameters.Add(new NpgsqlParameter("greenhouseId", NpgsqlDbType.Integer) { Value = greenhouseId });
@@ -528,8 +530,9 @@ public class UserRepository
         {
             string? status = reader.IsDBNull(0) ? null : reader.GetString(0);
             // Nhãn lạ/NULL được coi là còn việc để không vô tình bỏ qua công việc chưa xong.
-            // task_status trong database: NotStarted, InProgress, Done. Chỉ Done là đã kết thúc.
-            bool finished = string.Equals(status, "Done", StringComparison.OrdinalIgnoreCase);
+            // task_status trong database: moi_tao, dang_thuc_hien, hoan_thanh (hoặc Done).
+            bool finished = string.Equals(status, "hoan_thanh", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(status, "Done", StringComparison.OrdinalIgnoreCase);
             if (!finished) count = checked(count + reader.GetInt32(1));
         }
         return count;
@@ -540,9 +543,9 @@ public class UserRepository
         CancellationToken cancellationToken)
     {
         const string sql = @"
-            SELECT ""VaiTro""::text AS ""VaiTro"", ""TrangThai"", ""NhaKinhID""
-            FROM public.""NguoiDung""
-            WHERE ""NguoiDungID"" = @technicianId
+            SELECT vai_tro::text AS ""VaiTro"", (trang_thai = 'hoat_dong') AS ""TrangThai"", ma_nha_kinh::integer AS ""NhaKinhID""
+            FROM public.nguoi_dung
+            WHERE ma_nguoi_dung = @technicianId
             FOR UPDATE;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("technicianId", NpgsqlDbType.Integer) { Value = technicianId });
@@ -561,8 +564,8 @@ public class UserRepository
         CancellationToken cancellationToken)
     {
         const string sql = @"
-            SELECT ""NhaKinhID"" FROM public.""NhaKinh""
-            WHERE ""NhaKinhID"" = @greenhouseId FOR KEY SHARE;";
+            SELECT ma_nha_kinh::integer FROM public.nha_kinh
+            WHERE ma_nha_kinh = @greenhouseId FOR KEY SHARE;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("greenhouseId", NpgsqlDbType.Integer) { Value = greenhouseId });
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int;
@@ -574,8 +577,8 @@ public class UserRepository
         const string sql = @"
             SELECT NOT a.attnotnull
             FROM pg_attribute AS a
-            WHERE a.attrelid = 'public.""NguoiDung""'::regclass
-              AND a.attname = 'NhaKinhID' AND NOT a.attisdropped;";
+            WHERE a.attrelid = 'public.nguoi_dung'::regclass
+              AND a.attname = 'ma_nha_kinh' AND NOT a.attisdropped;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         object? result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         return result is bool allowsNull
@@ -588,12 +591,12 @@ public class UserRepository
         int? expectedGreenhouseId, int? newGreenhouseId, CancellationToken cancellationToken)
     {
         const string sql = @"
-            UPDATE public.""NguoiDung""
-            SET ""NhaKinhID"" = @newGreenhouseId
-            WHERE ""NguoiDungID"" = @technicianId
-              AND ""VaiTro""::text = @technicianRole
-              AND (@newGreenhouseId IS NULL OR ""TrangThai"" = TRUE)
-              AND ""NhaKinhID"" IS NOT DISTINCT FROM @expectedGreenhouseId;";
+            UPDATE public.nguoi_dung
+            SET ma_nha_kinh = @newGreenhouseId
+            WHERE ma_nguoi_dung = @technicianId
+              AND vai_tro::text = @technicianRole
+              AND (@newGreenhouseId IS NULL OR trang_thai = 'hoat_dong')
+              AND ma_nha_kinh IS NOT DISTINCT FROM @expectedGreenhouseId;";
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter("technicianId", NpgsqlDbType.Integer) { Value = technicianId });
         // Nhãn gốc vừa được xác nhận là Technician qua RoleMapper, không hardcode KTV.
@@ -622,8 +625,8 @@ public class UserRepository
             SELECT e.enumlabel
             FROM pg_attribute a
             JOIN pg_enum e ON e.enumtypid = a.atttypid
-            WHERE a.attrelid = 'public.""NguoiDung""'::regclass
-              AND a.attname = 'VaiTro' AND NOT a.attisdropped
+            WHERE a.attrelid = 'public.nguoi_dung'::regclass
+              AND a.attname = 'vai_tro' AND NOT a.attisdropped
             ORDER BY e.enumsortorder;";
 
         await using var command = new NpgsqlCommand(sql, connection, transaction);
@@ -634,8 +637,8 @@ public class UserRepository
             if (RoleMapper.TryParse(label, out RoleEnum role) && role == RoleEnum.Technician)
                 return label;
         }
-        // Cột không phải enum (varchar) hoặc không có nhãn khớp: dùng tên chuẩn.
-        return "Technician";
+        // Cột không phải enum (varchar) hoặc không có nhãn khớp: dùng chuẩn "ktv" của Supabase.
+        return "ktv";
     }
 
     private static async Task<User?> ReadSingleAsync(NpgsqlCommand command, CancellationToken cancellationToken,
