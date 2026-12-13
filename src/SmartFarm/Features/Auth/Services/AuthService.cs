@@ -17,7 +17,7 @@ using SmartFarm.Features.Auth.Models;
 namespace SmartFarm.Features.Auth.Services;
 
 /// <summary>
-/// Business logic đăng nhập và đổi mật khẩu. Không chứa code UI và không viết SQL.
+/// Business logic đăng nhập, cập nhật hồ sơ và đổi mật khẩu. Không chứa code UI và không viết SQL.
 /// LoginAsync thành công sẽ tự thiết lập AppSession; giao diện chỉ việc đọc Result rồi mở màn hình tiếp theo.
 /// </summary>
 public sealed class AuthService
@@ -192,6 +192,68 @@ public sealed class AuthService
         }
     }
 
+    /// <summary>Cập nhật hồ sơ của chính người đang đăng nhập; không nhận ID tài khoản từ giao diện.</summary>
+    public async Task<Result> UpdateOwnProfileAsync(string? fullName, string? email,
+        CancellationToken cancellationToken = default)
+    {
+        User? me = AppSession.CurrentUser;
+        if (me is null || !AuthorizationService.HasPermission(me, Permission.ChangeOwnPassword))
+            return Result.Failure(ResultErrorKind.Unauthorized, "Bạn cần đăng nhập để thực hiện chức năng này.");
+
+        fullName = fullName?.Trim() ?? string.Empty;
+        email = email?.Trim() ?? string.Empty;
+
+        if (fullName.Length == 0) return Result.Failure("Vui lòng nhập họ và tên.");
+        if (fullName.Length > 100) return Result.Failure("Họ và tên không được dài quá 100 ký tự.");
+        if (email.Length == 0) return Result.Failure("Vui lòng nhập email.");
+        if (email.Length > 254 || !EmailRegex.IsMatch(email))
+            return Result.Failure("Email không đúng định dạng.");
+
+        try
+        {
+            User? updated = await users.UpdateProfileAsync(
+                me.NguoiDungID, fullName, email, cancellationToken).ConfigureAwait(false);
+            if (updated is null)
+                return Result.Failure(ResultErrorKind.Unauthorized,
+                    "Tài khoản không còn hoạt động. Vui lòng đăng nhập lại.");
+
+            AppSession.SignIn(updated.WithoutPasswordHash());
+            return Result.Success();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            Log("UpdateProfile", ex);
+            string message = ex.ConstraintName switch
+            {
+                "ux_nguoi_dung_ten_dang_nhap" => "Tên đăng nhập đã được sử dụng.",
+                "ux_nguoi_dung_email" => "Email này đã được đăng ký.",
+                _ => "Tên đăng nhập hoặc email đã được sử dụng."
+            };
+            return Result.Failure(message);
+        }
+        catch (InvalidRoleException ex)
+        {
+            Log("UpdateProfile", ex);
+            return Result.Failure(ResultErrorKind.InvalidRole,
+                "Vai trò tài khoản không hợp lệ. Vui lòng liên hệ quản trị viên.");
+        }
+        catch (Exception ex) when (IsKnownInfrastructureError(ex))
+        {
+            Log("UpdateProfile", ex);
+            return MapInfrastructureError(ex);
+        }
+        catch (Exception ex)
+        {
+            Log("UpdateProfile", ex);
+            return Result.Failure(ResultErrorKind.Unexpected,
+                "Đã xảy ra lỗi không mong muốn. Vui lòng thử lại sau.");
+        }
+    }
+
     // ------------------------------------------------------------------ Đăng ký
 
     private static readonly Regex EmailRegex = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$",
@@ -244,8 +306,8 @@ public sealed class AuthService
         {
             Log("Register", ex);
             return Result.Failure(ResultErrorKind.DatabaseError,
-                "Database đang chặn tài khoản chưa được gán nhà kính. Hãy chạy " +
-                "database/Scripts/04_AllowUnassignedTechnicians.sql trong Supabase SQL Editor rồi thử lại.");
+                "Supabase đang chặn tài khoản kỹ thuật viên chưa được gán nhà kính. " +
+                "Hãy kiểm tra ràng buộc của public.nguoi_dung trong dự án Supabase rồi thử lại.");
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {

@@ -75,6 +75,26 @@ public class UserRepository
         return affected == 1;
     }
 
+    /// <summary>Cập nhật thông tin hồ sơ của một tài khoản đang hoạt động và trả về bản ghi mới.</summary>
+    public async Task<User?> UpdateProfileAsync(int userId, string fullName, string email,
+        CancellationToken cancellationToken = default)
+    {
+        string sql = @"
+            UPDATE public.nguoi_dung
+            SET ho_va_ten = @fullName,
+                email = @email
+            WHERE ma_nguoi_dung = @id AND trang_thai = 'hoat_dong'
+            RETURNING " + SelectColumns + ";";
+
+        await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter("fullName", NpgsqlDbType.Varchar) { Value = fullName });
+        command.Parameters.Add(new NpgsqlParameter("email", NpgsqlDbType.Varchar) { Value = email });
+        command.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Bigint) { Value = (long)userId });
+
+        return await ReadSingleAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Cập nhật hash khi giá trị hiện tại chưa đổi, tránh ghi đè mật khẩu vừa được thay đổi đồng thời.</summary>
     public async Task<bool> UpgradePasswordHashAsync(int userId, string expectedPasswordHash, string newPasswordHash,
         CancellationToken cancellationToken = default)

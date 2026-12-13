@@ -26,7 +26,6 @@ Bản cũ từng hard-code thông tin xác thực Supabase và SMTP. Các giá t
 - `Core/Enums/RoleMapper.cs`, `Core/Common/InvalidRoleException.cs`.
 - `Data/DatabaseConfigurationException.cs`.
 - `tools/HashPassword/` – công cụ sinh hash mật khẩu (không nằm trong `.sln`).
-- `database/Scripts/03_AuthUserExamples.sql` – SQL mẫu (chỉ tham khảo).
 
 ## Đăng nhập hoạt động thế nào
 `LoginForm` → validate (rỗng thì không gọi DB) → `AuthService.LoginAsync` → `UserRepository.FindByUsernameAsync` (SQL tham số hóa, `vai_tro::text`) → tài khoản khóa? → `PasswordHasher.VerifyPassword` (chạy ở thread pool, không đơ UI) → role hợp lệ? → Technician phải có `ma_nha_kinh` → `AppSession.SignIn` (không giữ hash trong RAM) → `MainDashboardForm`.

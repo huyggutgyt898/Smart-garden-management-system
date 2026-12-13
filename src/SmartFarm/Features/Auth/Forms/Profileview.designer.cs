@@ -9,13 +9,9 @@ namespace SmartFarm.Features.Auth.Forms;
 
 partial class ProfileView
 {
-    private System.ComponentModel.IContainer? components = null;
     private Label lblFullName = null!, lblUsername = null!, lblEmail = null!,
         lblRole = null!, lblGreenhouse = null!, lblAccountStatus = null!, lblNotice = null!;
     private AppButton btnChangePassword = null!, btnEditProfile = null!;
-    private ToolTip toolTip = null!;
-
-    protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
 
     private static Label ValueLabel(string name) => new()
     {
@@ -30,9 +26,6 @@ partial class ProfileView
 
     private void InitializeComponent()
     {
-        components = new System.ComponentModel.Container();
-        toolTip = new ToolTip(components);
-
         lblFullName = ValueLabel("lblFullName");
         lblUsername = ValueLabel("lblUsername");
         lblEmail = ValueLabel("lblEmail");
@@ -87,16 +80,13 @@ partial class ProfileView
         };
 
         btnChangePassword = new AppButton { Name = "btnChangePassword", Text = "Đổi mật khẩu", Width = 160 };
-        // Chưa có service cập nhật hồ sơ => nút bị vô hiệu hóa (theo docs/UI-GUIDELINE.md), không tạo thông báo thành công giả.
         btnEditProfile = new AppButton
         {
             Name = "btnEditProfile",
             Text = "Chỉnh sửa hồ sơ",
             Width = 170,
-            Kind = ButtonKind.Secondary,
-            Enabled = false
+            Kind = ButtonKind.Primary
         };
-        toolTip.SetToolTip(btnEditProfile, "Chưa khả dụng: backend chưa hỗ trợ cập nhật hồ sơ.");
 
         var body = new Panel { Dock = DockStyle.Fill, BackColor = AppColors.Card };
         body.Controls.Add(info);                                                    // Fill

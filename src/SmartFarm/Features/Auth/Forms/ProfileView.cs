@@ -9,8 +9,8 @@ namespace SmartFarm.Features.Auth.Forms;
 
 /// <summary>
 /// Hiển thị hồ sơ của người đang đăng nhập (lấy từ AppSession, không truy cập database).
-/// View chỉ ĐỌC: họ tên, tên đăng nhập, email, vai trò, nhà kính, trạng thái. Không bao giờ hiển thị hash mật khẩu
-/// (AppSession vốn đã không giữ hash). Đổi mật khẩu được giao cho ChangePasswordDialog.
+/// Họ tên và email được cập nhật qua EditProfileDialog; tên đăng nhập, vai trò, nhà kính và trạng thái chỉ đọc.
+/// Không bao giờ hiển thị hash mật khẩu (AppSession vốn đã không giữ hash); đổi mật khẩu được giao cho ChangePasswordDialog.
 /// </summary>
 public partial class ProfileView : UserControl
 {
@@ -18,6 +18,7 @@ public partial class ProfileView : UserControl
     {
         FeaturePage.Demand(Permission.ChangeOwnPassword);
         InitializeComponent();
+        btnEditProfile.Click += OnEditProfileClick;
         btnChangePassword.Click += OnChangePasswordClick;
         // Nạp lại mỗi lần view hiện ra để luôn khớp với phiên đăng nhập hiện tại.
         VisibleChanged += (_, _) => { if (Visible) LoadProfile(); };
@@ -41,6 +42,7 @@ public partial class ProfileView : UserControl
         lblAccountStatus.Text = user.TrangThai ? "Đang hoạt động" : "Đã bị khóa";
         lblAccountStatus.ForeColor = user.TrangThai ? AppColors.Primary : AppColors.Error;
         lblNotice.Text = string.Empty;
+        btnEditProfile.Enabled = true;
         btnChangePassword.Enabled = true;
     }
 
@@ -50,6 +52,7 @@ public partial class ProfileView : UserControl
             label.Text = "—";
         lblAccountStatus.ForeColor = AppColors.TextPrimary;
         lblNotice.Text = message;
+        btnEditProfile.Enabled = false;
         btnChangePassword.Enabled = false;
     }
 
@@ -60,6 +63,20 @@ public partial class ProfileView : UserControl
     {
         if (user.NhaKinhID is int id) return "Nhà kính #" + id;
         return user.IsAdmin ? "Tất cả nhà kính" : "Chưa được giao";
+    }
+
+    private void OnEditProfileClick(object? sender, EventArgs e)
+    {
+        User? user = AppSession.CurrentUser;
+        if (user is null)
+        {
+            ShowEmpty("Bạn cần đăng nhập để chỉnh sửa hồ sơ.");
+            return;
+        }
+
+        using var dialog = new EditProfileDialog(user);
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+            LoadProfile();
     }
 
     private void OnChangePasswordClick(object? sender, EventArgs e)
