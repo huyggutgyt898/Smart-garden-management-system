@@ -1,0 +1,86 @@
+Embedded test database ready; concurrent PostgreSQL backend groups will be skipped.
+PASS: Connected to the dedicated test database
+PASS: Test schema is empty before fixture creation
+PASS: Existing Auth logs in the fixture Admin
+PASS: Creation uses existing PBKDF2 storage
+PASS: New unassigned KTV obeys existing Auth conditions
+PASS: Employee module assigns using GardenService
+PASS: Garden module observes the same assignment
+PASS: Garden related staff reads the same real row
+PASS: Admin list + keyword + role/status/house/assignment filters
+PASS: Admin detail follows real assignment
+PASS: Duplicate username rejected ignoring case
+PASS: Duplicate email rejected ignoring case
+PASS: Existing Auth registration still creates a real KTV
+PASS: Employee creation sees accounts created by Auth
+PASS: Auth registration sees accounts created by Employees
+PASS: Auth repository rechecks normalized uniqueness under shared account lock
+SKIP: Concurrent multi-backend PostgreSQL uniqueness (PGlite single backend)
+PASS: Invalid phone rejected at Service
+PASS: Invalid phone rejected at Service
+PASS: Invalid phone rejected at Service
+PASS: Invalid phone rejected at Service
+PASS: Mismatched password confirmation rejected
+PASS: Short password rejected
+PASS: Profile edit succeeds
+PASS: Profile edit leaves password byte-for-byte unchanged
+PASS: Stale employee snapshot rejected
+PASS: Created KTV logs in through Auth without exposing hash
+PASS: KTV route policy denies Members (UI policy only)
+PASS: All 13 employee admin Service entry points reject KTV
+PASS: Garden admin write rejects KTV
+PASS: KTV Garden scope is the current DB assignment
+PASS: Forged/stale elevated session cannot bypass DB authority
+PASS: Service prevents self lock
+PASS: Service prevents self demotion
+PASS: Repository independently prevents self lock
+PASS: Repository independently prevents self demotion
+PASS: Manager demotion rejected before greenhouse handover
+PASS: Manager lock rejected before greenhouse handover
+PASS: Rejected role/lock changes leave manager FK untouched
+PASS: Handover uses existing Garden workflow
+PASS: Demotion allowed after greenhouse handover
+PASS: Demotion preserves new manager relation
+PASS: Last active Admin cannot be locked
+PASS: Last active Admin cannot be demoted
+PASS: Assigned KTV cannot be promoted without unassignment
+PASS: Garden transfers the employee
+PASS: Employee detail observes Garden transfer
+PASS: Employee module transfers back using common workflow
+PASS: Garden observes Employee transfer back
+PASS: Transfer rejects unfinished work
+PASS: Lock employee without deleting work/history
+PASS: Lock preserves task and log row counts
+PASS: Locked employee cannot log in
+PASS: Reopen employee
+PASS: Reopened assigned employee logs in with original password
+PASS: Transfer allowed when work is complete
+PASS: Transfer retains completed task and exact log content
+PASS: Unassignment uses shared workflow
+PASS: Historical employee deletion rejected
+PASS: Lock unassigned historical employee
+PASS: Reopen unassigned employee
+PASS: Reopen still obeys existing assignment prerequisite
+PASS: Restore assignment for session checks
+PASS: Second Admin operation locks an open KTV session
+PASS: Session revalidation revokes locked open session
+PASS: Restore active state for transfer session test
+PASS: Second Admin operation transfers open KTV session
+PASS: Session revalidation revokes transferred session
+PASS: Unassigned KTV promotion allowed
+PASS: Second Admin operation changes open Admin role
+PASS: Role downgrade applies to next Service call before timer
+PASS: Session revalidation revokes downgraded session
+PASS: Stale validation cannot sign out a replacement session
+PASS: List DTO serialization excludes hash field
+PASS: Detail DTO serialization excludes hash field
+PASS: Create request ToString redacts credentials
+PASS: Database constraint message does not expose credentials/hash in Auth
+PASS: Schema errors return failure, never a false empty page
+PASS: Offline database does not become an empty list
+PASS: Offline Service operation returns within bounded time (not a UI test)
+PASS: Temporary DB failure suspends validation without granting new rights or deleting session
+PASS: Session check recovers when test database returns
+SKIP: Concurrent multi-backend last-Admin / manager-handover contention
+SKIP: Interactive Windows Forms clicks/layout/timer behavior (requires Windows desktop)
+RESULT: 81 passed assertions; 3 skipped groups; engine=PGlite; actual application source; isolated fixture only.
