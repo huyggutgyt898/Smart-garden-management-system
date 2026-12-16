@@ -23,12 +23,14 @@ Các trang được mở một lần và giữ trong Dashboard để không mấ
 
 `AppRoutes.Accounts` được giữ như bí danh của `Members`. Quản lý tài khoản nằm trong tab của Nhân viên, không có mục menu quản trị trùng.
 
-Những phạm vi dữ liệu nêu trên là yêu cầu cho backend khi triển khai. Hiện các bảng nghiệp vụ trên UI đều trống và chưa gọi repository. Kiểm tra quyền điều hướng đã có; không thể coi phần lọc dữ liệu database là đã hoàn thành.
+Những phạm vi dữ liệu nêu trên là yêu cầu chung cho backend; riêng trang **Tổng quan** lọc theo `nguoi_dung.ma_nha_kinh` và tài khoản đang đăng nhập cho cả Admin lẫn Kỹ thuật viên. Các trang nghiệp vụ còn lại vẫn chưa kết nối đầy đủ. Kiểm tra quyền điều hướng không thay thế bộ lọc dữ liệu ở repository.
 
 ## Trạng thái chức năng
 
 - **Có mã nghiệp vụ hiện tại được giữ lại:** Login, đăng xuất, hiển thị hồ sơ từ AppSession và dialog đổi mật khẩu. Chưa thực hiện đăng nhập hoặc đổi mật khẩu với database trong đợt kiểm tra này.
-- **Khung UI đang phát triển:** Tổng quan, Nhà kính, Nhân viên/quản lý tài khoản, Cây trồng, Mùa vụ, Công việc, Thiết bị & cảm biến, Trợ lý AI, Báo cáo & thống kê. Có tab, tiêu đề và bảng trống phù hợp schema; các nút ghi/lưu/gửi chưa có backend bị vô hiệu hóa.
+- **Tổng quan:** tải mùa vụ/cây trồng, doanh thu ước tính, cảnh báo chưa xử lý, số đo mới nhất của bốn loại cảm biến và tối đa ba công việc Kỹ thuật viên đang làm/sắp tới từ Supabase. Biểu đồ xu hướng lấy số đo thật mới nhất trong từng giờ của 24 giờ qua; khoảng không có phép đo được giữ trống, không nội suy, và thiếu dữ liệu sẽ có trạng thái riêng. Khi số đo vượt ngưỡng, ứng dụng ghi cảnh báo nghiêm trọng vào `canh_bao` trong cùng giao dịch với số đo, tối đa một cảnh báo chưa xử lý cho mỗi cảm biến. Dự báo ba ngày từ ngày mai dùng Open-Meteo và lấy vị trí từ `nha_kinh.vi_tri`; tên địa danh được chuẩn hóa để khớp khác biệt dấu, khoảng trắng và tiền tố hành chính, đồng thời hiển thị địa danh được geocoder xác nhận. Bảng `cong_viec` chỉ có ngày giao/hạn hoàn thành, không có giờ bắt đầu/kết thúc ca nên UI không tự tạo giờ ca.
+- **Khung UI đang phát triển:** Nhà kính, Nhân viên/quản lý tài khoản, Cây trồng, Mùa vụ, Công việc, Thiết bị & cảm biến, Trợ lý AI, Báo cáo & thống kê. Có tab, tiêu đề và bảng trống phù hợp schema; các nút ghi/lưu/gửi chưa có backend bị vô hiệu hóa.
+- **Đồ thị Tổng quan:** `SimpleLineChart` hỗ trợ các điểm thiếu dữ liệu và chế độ sparkline không lưới, không marker trung gian; các tùy chọn mới không đổi mặc định biểu đồ IoT hiện có.
 - **Schema mới đã được phản ánh trên UI:** kết quả và thời gian hoàn thành công việc, người/thời gian duyệt, đơn vị sản lượng. Không thêm migration hoặc thay đổi model/database.
 - **Nhóm chức năng đúng schema:** Mùa vụ chứa thông tin mùa vụ, nhật ký, thu hoạch, chi phí; IoT chứa Thiết bị, Cảm biến, Dữ liệu đo, Cảnh báo. Các khung ô đất, tưới tự động và điều khiển thiết bị cũ được bỏ khỏi các trang đang điều hướng.
 - Ảnh nhật ký là tùy chọn. Báo cáo hiệu quả dùng nhãn doanh thu/lợi nhuận ước tính. Không thêm trường xử lý cảnh báo ngoài schema.
@@ -50,6 +52,11 @@ Mọi đường dẫn dưới đây tính từ thư mục chứa SmartFarm.sln.
 | src/SmartFarm/Dashboard/Forms/MainDashboardForm.cs | Điều hướng, giữ các trang đã mở, cập nhật tiêu đề |
 | src/SmartFarm/Dashboard/Forms/MainDashboardForm.Designer.cs | Bố cục sidebar, thanh trên và vùng nội dung |
 | src/SmartFarm/Dashboard/Views/OverviewView.cs | Khung tổng quan đúng nhóm chức năng |
+| src/SmartFarm/Dashboard/Services/DashboardService.cs | Tải dữ liệu tổng quan và dự báo thời tiết |
+| src/SmartFarm/Dashboard/Repositories/DashboardRepository.cs | Truy vấn tổng quan theo phạm vi nhà kính được phân công |
+| src/SmartFarm/Dashboard/Services/WeatherForecastService.cs | Geocoding địa phương và dự báo Open-Meteo |
+| src/SmartFarm/Data/Repositories/SensorDataRepository.cs | Lưu số đo và cảnh báo ngưỡng trong cùng giao dịch |
+| src/SmartFarm/Dashboard/Models/DashboardSummary.cs | Mô hình dữ liệu tổng quan |
 | src/SmartFarm/Dashboard/Views/StatisticsView.cs | Khung báo cáo, ghi rõ giá trị ước tính |
 | src/SmartFarm/Features/Garden/Views/GardenView.cs | Nhà kính thay cho khu vực/ô đất |
 | src/SmartFarm/Features/Plants/Views/PlantsView.cs | Danh mục cây theo schema |
@@ -81,7 +88,7 @@ Mọi đường dẫn dưới đây tính từ thư mục chứa SmartFarm.sln.
 - Kiểm tra gồm 10 route cho Admin/Kỹ thuật viên, người dùng vô hiệu hóa, chưa đăng nhập, vai trò không hợp lệ, route không đăng ký, nhà kính khác, chưa được phân công, Demand, SignOut và loại hash mật khẩu khỏi phiên.
 - Đối chiếu từng byte: LoginForm, AuthService, ChangePasswordDialog, AppSession, PasswordHasher, UserRepository, cấu hình kết nối, package/project, Program và tài nguyên/theme Login giữ nguyên. Phần Auth UI được sửa chỉ gồm MembersView, AccountsView và ProfileView.
 - Đã đối chiếu đủ 10 định nghĩa menu, các view có kiểm tra quyền và khung đang dùng không còn nhãn ô đất/điều khiển tưới.
-- **Chưa chạy giao diện WinForms trên Windows**, nên chưa xác nhận hiển thị ở các DPI và thao tác chuột/bàn phím trên máy thật. Build và kiểm tra quyền không thay thế kiểm tra UI.
+- Đã xem bố cục Tổng quan trong cửa sổ preview tạm ở 1040×650 với dữ liệu mẫu đại diện, gồm cảnh báo vượt ngưỡng và cảm biến thiếu lịch sử. Chưa kiểm tra qua đăng nhập/Supabase hoặc ở nhiều DPI; build và kiểm tra quyền không thay thế kiểm tra UI trên dữ liệu thật.
 
 ## Chạy dự án trên Windows
 

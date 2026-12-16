@@ -4,6 +4,7 @@ using SmartFarm.Core.Common;
 using SmartFarm.Core.Enums;
 using SmartFarm.Features.Auth.Models;
 using SmartFarm.Features.IoT.Models;
+using SmartFarm.Dashboard.Services;
 
 int passed = 0;
 void Check(bool condition, string name)
@@ -26,6 +27,15 @@ Check(!RoleMapper.TryParse("Technician", out _), "Legacy Technician role is reje
 Check(!RoleMapper.TryParse("ky_thuat_vien", out _), "Specification role ky_thuat_vien is rejected");
 Check(!RoleMapper.TryParse("quan_ly", out _), "Manager role is rejected");
 Check(!RoleMapper.TryParse("nhan_vien", out _), "Employee role is rejected");
+
+Check(LocationNameMatcher.Matches("Hà Nội", "Hanoi"),
+    "Vietnamese city names match unaccented geocoder results");
+Check(LocationNameMatcher.Matches("Thành phố Hồ Chí Minh", "Ho Chi Minh City"),
+    "Vietnamese administrative prefixes match English geocoder names");
+Check(LocationNameMatcher.Matches("Tỉnh Vĩnh Long", "Vinh Long Province"),
+    "Vietnamese province names match English geocoder names");
+Check(!LocationNameMatcher.Matches("Hà Nội", "Hải Phòng"),
+    "Different provinces do not match");
 
 const string samplePassword = "sample-password-123";
 string pbkdf2Hash = PasswordHasher.HashPassword(samplePassword);
@@ -150,4 +160,4 @@ finally
     if (File.Exists(layoutPath)) File.Delete(layoutPath);
 }
 
-Console.WriteLine($"PASS: {passed} application checks (authorization/session/password/designer layout). No database access.");
+Console.WriteLine($"PASS: {passed} application checks (authorization/session/password/designer layout/location matching). No database access.");

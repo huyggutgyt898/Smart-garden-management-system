@@ -37,6 +37,8 @@ public partial class MainDashboardForm : Form
         pnlSidebar.Navigate += Navigate;
         pnlSidebar.ChangePasswordRequested += ShowChangePasswordDialog;
         pnlSidebar.LogoutRequested += ConfirmLogout;
+        FeaturePage.ScopeChanged += ApplyScopeHeader;
+        FormClosed += (_, _) => FeaturePage.ScopeChanged -= ApplyScopeHeader;
         Shown += (_, _) => FitMinimumToWorkingArea();
         Navigate(AppRoutes.Dashboard);
     }
@@ -86,12 +88,35 @@ public partial class MainDashboardForm : Form
             view.BringToFront();
             currentRoute = route;
             pnlSidebar.SelectItem(route);
-            lblPageTitle.Text = page.Title;
-            lblScope.Text = FeaturePage.ScopeDescription();
+            string title = NavigationHelper.DisplayTitle(page);
+            lblPageTitle.Text = title;
             var user = AppSession.CurrentUser;
-            Text = "SmartFarm - " + page.Title + " | " + user?.HoTen + " - " + user?.RoleDisplayName;
+            ApplyScopeHeader();
+            Text = "SmartFarm - " + title + " | " + user?.HoTen + " - " + user?.RoleDisplayName;
         }
         finally { pnlContent.ResumeLayout(true); }
+    }
+
+    private void ApplyScopeHeader()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(ApplyScopeHeader);
+            return;
+        }
+
+        lblScope.Text = FeaturePage.ScopeDescription();
+        if (FeaturePage.ScopeHasActiveSeason is bool hasActiveSeason)
+        {
+            badgeScope.Text = hasActiveSeason ? "Đang trồng" : "Tạm nghỉ";
+            badgeScope.Kind = hasActiveSeason ? BadgeKind.Success : BadgeKind.Neutral;
+            badgeScope.Visible = true;
+        }
+        else
+        {
+            badgeScope.Visible = false;
+        }
     }
 
     private void FitMinimumToWorkingArea()
@@ -121,6 +146,7 @@ public partial class MainDashboardForm : Form
             MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer != DialogResult.Yes) return;
         AppSession.SignOut();
+        FeaturePage.ClearScopeContext();
         LogoutRequested = true;
         Close();
     }

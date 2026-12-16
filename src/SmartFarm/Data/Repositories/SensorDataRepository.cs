@@ -99,21 +99,94 @@ public sealed class SensorDataRepository
         CancellationToken cancellationToken = default)
     {
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        decimal? minimum;
+        decimal? maximum;
+
+        await using (var sensorCommand = new NpgsqlCommand(
+            """
+            SELECT nguong_toi_thieu, nguong_toi_da
+            FROM public.cam_bien
+            WHERE ma_cam_bien = @sensorId
+              AND trang_thai_hoat_dong = 'binh_thuong'
+            FOR UPDATE
+            """,
+            connection,
+            transaction))
+        {
+            sensorCommand.Parameters.AddWithValue("sensorId", sensorId);
+            await using var reader = await sensorCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    $"Không lưu được dữ liệu cảm biến {sensorId}; cảm biến không tồn tại hoặc đang tạm dừng.");
+            }
+
+            minimum = reader.IsDBNull(0) ? null : reader.GetDecimal(0);
+            maximum = reader.IsDBNull(1) ? null : reader.GetDecimal(1);
+        }
+
+        await using (var command = new NpgsqlCommand(
             """
             INSERT INTO public.du_lieu_cam_bien (ma_cam_bien, gia_tri, thoi_gian_ghi)
-            SELECT cb.ma_cam_bien, @value, NOW()
-            FROM public.cam_bien cb
-            WHERE cb.ma_cam_bien = @sensorId
-              AND cb.trang_thai_hoat_dong = 'binh_thuong'
+            VALUES (@sensorId, @value, NOW())
             """,
-            connection);
-        command.Parameters.AddWithValue("sensorId", sensorId);
-        command.Parameters.AddWithValue("value", value);
-        int inserted = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (inserted != 1)
-            throw new InvalidOperationException(
-                $"Không lưu được dữ liệu cảm biến {sensorId}; cảm biến không tồn tại hoặc đang tạm dừng.");
+            connection,
+            transaction))
+        {
+            command.Parameters.AddWithValue("sensorId", sensorId);
+            command.Parameters.AddWithValue("value", value);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        bool outsideThreshold =
+            (minimum is decimal lower && value < lower) ||
+            (maximum is decimal upper && value > upper);
+        if (outsideThreshold)
+        {
+            await using var alertExistsCommand = new NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM public.canh_bao ca
+                    WHERE ca.ma_cam_bien = @sensorId
+                      AND (
+                          ca.trang_thai_xu_ly IS NULL
+                          OR lower(btrim(ca.trang_thai_xu_ly)) NOT IN
+                             ('da_xu_ly', 'đã xử lý', 'resolved', 'closed', 'hoan_thanh')
+                      )
+                )
+                """,
+                connection,
+                transaction);
+            alertExistsCommand.Parameters.AddWithValue("sensorId", sensorId);
+            bool hasUnresolvedAlert = (bool)(await alertExistsCommand
+                .ExecuteScalarAsync(cancellationToken)
+                .ConfigureAwait(false) ?? false);
+
+            if (!hasUnresolvedAlert)
+            {
+                await using var alertCommand = new NpgsqlCommand(
+                    """
+                    INSERT INTO public.canh_bao
+                        (ma_canh_bao, ma_cam_bien, gia_tri_do_duoc, muc_do_nghiem_trong, thoi_gian_tao)
+                    VALUES (
+                        nextval(pg_get_serial_sequence('public.canh_bao', 'ma_canh_bao')::regclass),
+                        @sensorId,
+                        @value,
+                        'nghiem_trong',
+                        NOW()
+                    )
+                    """,
+                    connection,
+                    transaction);
+                alertCommand.Parameters.AddWithValue("sensorId", sensorId);
+                alertCommand.Parameters.AddWithValue("value", value);
+                await alertCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpdateSensorThresholdAsync(

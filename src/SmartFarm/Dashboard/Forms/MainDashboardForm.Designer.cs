@@ -13,6 +13,7 @@ partial class MainDashboardForm
     private Panel pnlContent = null!;
     private Label lblPageTitle = null!;
     private Label lblScope = null!;
+    private StatusBadge badgeScope = null!;
     private Label lblClockTime = null!;
     private Label lblClockZone = null!;
     protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
@@ -38,6 +39,12 @@ partial class MainDashboardForm
             ForeColor = AppColors.TextMuted, AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
         };
+        badgeScope = new StatusBadge
+        {
+            Name = "badgeScope", Text = "Tạm nghỉ", Kind = BadgeKind.Neutral,
+            Anchor = AnchorStyles.Right, Margin = new Padding(8, 0, 16, 0),
+            Visible = false
+        };
         lblClockTime = new Label
         {
             Name = "lblClockTime", Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10F, FontStyle.Bold),
@@ -60,16 +67,19 @@ partial class MainDashboardForm
         clockPanel.Controls.Add(lblClockZone, 0, 1);
         var topbar = new TableLayoutPanel
         {
-            Name = "pnlTopbar", Dock = DockStyle.Top, Height = 74, ColumnCount = 2, RowCount = 2,
+            Name = "pnlTopbar", Dock = DockStyle.Top, Height = 74, ColumnCount = 3, RowCount = 2,
             Padding = new Padding(24, 10, 24, 10), BackColor = AppColors.Card
         };
-        topbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
-        topbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
-        topbar.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
-        topbar.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+        topbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        topbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        topbar.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+        topbar.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
         topbar.Controls.Add(lblPageTitle, 0, 0);
         topbar.Controls.Add(lblScope, 0, 1);
-        topbar.Controls.Add(clockPanel, 1, 0);
+        topbar.Controls.Add(badgeScope, 1, 0);
+        topbar.SetRowSpan(badgeScope, 2);
+        topbar.Controls.Add(clockPanel, 2, 0);
         topbar.SetRowSpan(clockPanel, 2);
         var workspace = new Panel { Name = "pnlWorkspace", Dock = DockStyle.Fill, BackColor = AppColors.Background };
         workspace.Controls.Add(pnlContent);

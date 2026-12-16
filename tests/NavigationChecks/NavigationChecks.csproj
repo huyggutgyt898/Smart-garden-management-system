@@ -15,6 +15,7 @@
     <Compile Include="../../src/SmartFarm/Features/Auth/Models/User.cs" Link="User.cs" />
     <Compile Include="../../src/SmartFarm/Features/IoT/Models/IoTLayoutStore.cs" Link="IoTLayoutStore.cs" />
     <Compile Include="../../src/SmartFarm/Features/IoT/Models/SensorThresholdEvaluator.cs" Link="SensorThresholdEvaluator.cs" />
+    <Compile Include="../../src/SmartFarm/Dashboard/Services/LocationNameMatcher.cs" Link="LocationNameMatcher.cs" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
   </ItemGroup>
 </Project>

@@ -54,15 +54,16 @@ public sealed class Sidebar : UserControl
         foreach (NavigationItem page in NavigationHelper.Items)
         {
             if (!designMode && !AuthorizationService.CanAccess(page.Route)) continue;
-            var button = new MenuButton(page.Title, SidebarIcons.Create(page.Icon))
+            string title = NavigationHelper.DisplayTitle(page);
+            var button = new MenuButton(title, SidebarIcons.Create(page.Icon))
             {
                 Name = "menu_" + page.Route, TabIndex = menu.Controls.Count,
                 Margin = new Padding(0, 0, 0, 3), Width = 226, Height = 46,
-                AccessibleName = page.Title
+                AccessibleName = title
             };
             // Chỉ đổi highlight sau khi màn hình chính đã chấp nhận điều hướng.
             button.Click += (_, _) => Navigate?.Invoke(page.Route);
-            toolTip.SetToolTip(button, page.Title);
+            toolTip.SetToolTip(button, title);
             buttons.Add(page.Route, button);
             menu.Controls.Add(button);
         }

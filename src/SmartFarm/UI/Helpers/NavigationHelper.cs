@@ -22,7 +22,7 @@ public static class NavigationHelper
 {
     internal static IReadOnlyList<NavigationItem> Items { get; } = Array.AsReadOnly(new[]
     {
-        new NavigationItem(AppRoutes.Dashboard, "Tổng quan", SidebarIcon.Home, () => new OverviewView()),
+        new NavigationItem(AppRoutes.Dashboard, "Tổng quan", SidebarIcon.Home, () => AppSession.IsTechnician ? new AlertsView() : new OverviewView()),
         new NavigationItem(AppRoutes.Greenhouses, "Nhà kính", SidebarIcon.Greenhouse, () => new GardenView()),
         new NavigationItem(AppRoutes.Members, "Nhân viên", SidebarIcon.People, () => new MembersView()),
         new NavigationItem(AppRoutes.Plants, "Cây trồng", SidebarIcon.Plant, () => new PlantsView()),
@@ -33,6 +33,11 @@ public static class NavigationHelper
         new NavigationItem(AppRoutes.Statistics, "Báo cáo & thống kê", SidebarIcon.Report, () => new StatisticsView()),
         new NavigationItem(AppRoutes.Profile, "Tài khoản cá nhân", SidebarIcon.Account, () => new ProfileView())
     });
+
+    internal static string DisplayTitle(NavigationItem item) =>
+        string.Equals(item.Route, AppRoutes.Dashboard, StringComparison.Ordinal) && AppSession.IsTechnician
+            ? "Cảnh báo"
+            : item.Title;
 
     internal static NavigationItem? Find(string route)
     {

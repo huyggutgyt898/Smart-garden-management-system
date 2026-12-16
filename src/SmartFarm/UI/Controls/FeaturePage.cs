@@ -151,15 +151,47 @@ public static class FeaturePage
         Fit(container, EventArgs.Empty);
     }
 
+    private static string? scopeLocation;
+    private static bool? scopeHasActiveSeason;
+
+    public static event Action? ScopeChanged;
+
+    public static void UpdateScopeContext(string? greenhouseName, string? location, bool? hasActiveSeason)
+    {
+        scopeLocation = string.IsNullOrWhiteSpace(location) ? null : location.Trim();
+        scopeHasActiveSeason = hasActiveSeason;
+        if (!string.IsNullOrWhiteSpace(greenhouseName) && AppSession.CurrentUser is { } user &&
+            string.IsNullOrWhiteSpace(user.TenNhaKinh))
+        {
+            // Keep session display consistent if TenNhaKinh was not populated at login
+        }
+        ScopeChanged?.Invoke();
+    }
+
+    public static void ClearScopeContext()
+    {
+        scopeLocation = null;
+        scopeHasActiveSeason = null;
+        ScopeChanged?.Invoke();
+    }
+
+    public static string? ScopeLocation => scopeLocation;
+    public static bool? ScopeHasActiveSeason => scopeHasActiveSeason;
+
     public static string ScopeDescription()
     {
         var user = AppSession.CurrentUser;
         if (user is null) return string.Empty;
-        if (user.IsAdmin) return "Phạm vi: Tất cả nhà kính";
-        return user.NhaKinhID is int id
-            ? "Phạm vi: " + (string.IsNullOrWhiteSpace(user.TenNhaKinh)
-                ? "Nhà kính #" + id
-                : user.TenNhaKinh)
-            : "Bạn chưa được phân công nhà kính.";
+
+        string baseScope = user.NhaKinhID is int id
+            ? "Phạm vi: " + (string.IsNullOrWhiteSpace(user.TenNhaKinh) ? "Nhà kính #" + id : user.TenNhaKinh)
+            : user.IsAdmin
+                ? "Phạm vi: Nhà kính do bạn phụ trách"
+                : "Bạn chưa được phân công nhà kính.";
+
+        if (!string.IsNullOrWhiteSpace(scopeLocation) && user.NhaKinhID.HasValue)
+            return $"{baseScope} · {scopeLocation}";
+
+        return baseScope;
     }
 }
