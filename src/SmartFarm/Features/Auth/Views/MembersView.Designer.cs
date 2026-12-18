@@ -4,7 +4,7 @@ namespace SmartFarm.Features.Auth.Views;
 public partial class MembersView
 {
     private System.ComponentModel.IContainer? components = null;
-    protected override void Dispose(bool disposing) { if (disposing) components?.Dispose(); base.Dispose(disposing); }
+    protected override void Dispose(bool disposing) { if (disposing) { ReleaseMembersResources(); components?.Dispose(); } base.Dispose(disposing); }
     private void InitializeComponent()
     {
         SuspendLayout();

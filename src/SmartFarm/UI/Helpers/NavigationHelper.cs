@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
 using SmartFarm.Dashboard.Views;
+using SmartFarm.Dashboard.Services;
 using SmartFarm.Features.AI.Views;
 using SmartFarm.Features.Auth.Forms;
 using SmartFarm.Features.Auth.Views;
@@ -46,7 +47,9 @@ public static class NavigationHelper
         return null;
     }
 
-    public static UserControl CreateView(string route)
+    public static UserControl CreateView(string route) => CreateView(route, new DashboardServices());
+
+    public static UserControl CreateView(string route, DashboardServices services)
     {
         // Kiểm tra cả khi có code gọi trực tiếp factory, không chỉ khi bấm sidebar.
         if (!AuthorizationService.CanAccess(route))
@@ -54,6 +57,12 @@ public static class NavigationHelper
 
         NavigationItem item = Find(route)
             ?? throw new UnauthorizedAccessException("Chức năng không hợp lệ.");
-        return item.Factory();
+        ArgumentNullException.ThrowIfNull(services);
+        return route switch
+        {
+            AppRoutes.Members => new MembersView(services.Employees),
+            AppRoutes.Greenhouses => new GardenView(services.Gardens),
+            _ => item.Factory()
+        };
     }
 }

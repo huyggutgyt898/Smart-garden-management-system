@@ -6,9 +6,11 @@ partial class GardenView
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && (components != null))
+        if (disposing)
         {
-            components.Dispose();
+            // Hủy tác vụ đang chạy, dừng timer và gỡ event (xem GardenView.cs).
+            ReleaseResources();
+            components?.Dispose();
         }
         base.Dispose(disposing);
     }

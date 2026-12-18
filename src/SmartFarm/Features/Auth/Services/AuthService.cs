@@ -131,6 +131,62 @@ public sealed class AuthService
     }
 
     /// <summary>
+    /// Revalidates the signed-in account before protected dashboard access.
+    /// </summary>
+    public async Task<Result> ValidateCurrentSessionAsync(CancellationToken cancellationToken = default)
+    {
+        User? session = AppSession.CurrentUser;
+        if (session is null)
+            return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đã kết thúc. Vui lòng đăng nhập lại.");
+
+        try
+        {
+            User? current = await users.FindSessionUserByIdAsync(session.NguoiDungID, cancellationToken)
+                .ConfigureAwait(false);
+            if (!ReferenceEquals(AppSession.CurrentUser, session))
+                return Result.Failure(ResultErrorKind.Unauthorized, "Phiên đăng nhập đã thay đổi.");
+
+            Result? failure = current switch
+            {
+                null => Result.Failure(ResultErrorKind.Unauthorized,
+                    "Tài khoản không còn tồn tại. Vui lòng đăng nhập lại."),
+                { TrangThai: false } => Result.Failure(ResultErrorKind.AccountLocked,
+                    "Tài khoản đã bị khóa. Vui lòng đăng nhập lại."),
+                { VaiTro: RoleEnum.Technician, NhaKinhID: null } => Result.Failure(
+                    ResultErrorKind.GreenhouseNotAssigned, "Phân công nhà kính đã thay đổi. Vui lòng đăng nhập lại."),
+                _ when current.VaiTro != session.VaiTro || current.NhaKinhID != session.NhaKinhID =>
+                    Result.Failure(ResultErrorKind.Unauthorized,
+                        "Quyền hoặc phân công đã thay đổi. Vui lòng đăng nhập lại."),
+                _ => null
+            };
+
+            if (failure is null) return Result.Success();
+            AppSession.TrySignOut(session);
+            return failure;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (InvalidRoleException ex)
+        {
+            AppSession.TrySignOut(session);
+            Log("ValidateSession", ex);
+            return Result.Failure(ResultErrorKind.InvalidRole, "Vai trò không hợp lệ. Vui lòng đăng nhập lại.");
+        }
+        catch (Exception ex) when (IsKnownInfrastructureError(ex))
+        {
+            Log("ValidateSession", ex);
+            return MapInfrastructureError(ex);
+        }
+        catch (Exception ex)
+        {
+            Log("ValidateSession", ex);
+            return Result.Failure(ResultErrorKind.Unexpected, "Không thể kiểm tra phiên. Vui lòng thử lại.");
+        }
+    }
+
+    /// <summary>
     /// Đổi mật khẩu của CHÍNH người đang đăng nhập (lấy id từ AppSession, không nhận id từ bên ngoài).
     /// </summary>
     public async Task<Result> ChangeOwnPasswordAsync(string? currentPassword, string? newPassword,

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using SmartFarm.Core.Enums;
 using SmartFarm.Features.Auth.Models;
 
@@ -7,20 +8,20 @@ namespace SmartFarm.Core.Common;
 /// <summary>Người dùng đang đăng nhập. Chỉ SignIn/SignOut mới thay đổi được trạng thái.</summary>
 public static class AppSession
 {
-    private static volatile User? currentUser;
+    private static User? currentUser;
 
-    public static User? CurrentUser => currentUser;
-    public static bool IsLoggedIn => currentUser != null;
+    public static User? CurrentUser => Volatile.Read(ref currentUser);
+    public static bool IsLoggedIn => CurrentUser != null;
 
     /// <summary>Tên cũ của <see cref="IsLoggedIn"/>, giữ lại vì MainDashboardForm đang dùng.</summary>
     public static bool IsAuthenticated => IsLoggedIn;
 
     /// <summary>NguoiDungID của người đang đăng nhập; null nếu chưa đăng nhập.</summary>
-    public static int? CurrentUserId => currentUser?.NguoiDungID;
-    public static RoleEnum? CurrentRole => currentUser?.VaiTro;
-    public static int? CurrentGreenhouseId => currentUser?.NhaKinhID;
-    public static bool IsAdmin => currentUser?.VaiTro == RoleEnum.Admin;
-    public static bool IsTechnician => currentUser?.VaiTro == RoleEnum.Technician;
+    public static int? CurrentUserId => CurrentUser?.NguoiDungID;
+    public static RoleEnum? CurrentRole => CurrentUser?.VaiTro;
+    public static int? CurrentGreenhouseId => CurrentUser?.NhaKinhID;
+    public static bool IsAdmin => CurrentUser?.VaiTro == RoleEnum.Admin;
+    public static bool IsTechnician => CurrentUser?.VaiTro == RoleEnum.Technician;
 
     public static void SignIn(User user)
     {
@@ -31,8 +32,12 @@ public static class AppSession
             throw new InvalidOperationException("Không thể đăng nhập với vai trò không hợp lệ.");
 
         // Không giữ hash mật khẩu trong RAM sau khi xác thực xong.
-        currentUser = user.WithoutPasswordHash();
+        Interlocked.Exchange(ref currentUser, user.WithoutPasswordHash());
     }
 
-    public static void SignOut() => currentUser = null;
+    public static void SignOut() => Interlocked.Exchange(ref currentUser, null);
+
+    /// <summary>Kết quả kiểm tra phiên cũ không được đăng xuất một phiên mới vừa được tạo.</summary>
+    public static bool TrySignOut(User expected) =>
+        ReferenceEquals(Interlocked.CompareExchange(ref currentUser, null, expected), expected);
 }
