@@ -59,7 +59,7 @@ public static class DbConnection
     {
         lock (Sync)
         {
-            // Nếu cấu hình lỗi, exception không bị cache: sửa biến môi trường rồi thử lại được.
+            // Nếu cấu hình lỗi, exception không bị cache: sửa biến môi trường rồi thử lại đư  ợc.
             return dataSource ??= CreateDataSource();
         }
     }
