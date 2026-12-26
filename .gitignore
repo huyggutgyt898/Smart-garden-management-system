@@ -18,3 +18,5 @@ obj/
 .env
 *.local.json
 appsettings.local.json
+publish/
+publish/**/*.exe
