@@ -1,2 +1,0 @@
--- 01_CreateTables.sql
--- Script tạo bảng cho SmartFarm. Nội dung sẽ được team bổ sung.
