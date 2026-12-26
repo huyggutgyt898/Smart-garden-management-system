@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
+using SmartFarm.Data.Repositories;
 using SmartFarm.Features.IoT.Models;
 using SmartFarm.UI.Controls;
 using SmartFarm.UI.Theme;
@@ -109,8 +110,12 @@ public sealed class AlertDialog : Form
         var statuses = allowedStatuses is { Count: > 0 }
             ? allowedStatuses
             : new[] { "chua_xu_ly", "dang_xu_ly", "da_xu_ly" };
+        int minimumStatusRank = existing is not null ? AlertRepository.GetStatusRank(existing.Status) : 0;
         foreach (string code in statuses)
-            cboStatus.Items.Add(new ChoiceItem(code, FormatStatus(code)));
+        {
+            if (AlertRepository.GetStatusRank(code) >= minimumStatusRank)
+                cboStatus.Items.Add(new ChoiceItem(code, FormatStatus(code)));
+        }
         Controls.Add(cboStatus);
         y += 34;
 
@@ -150,7 +155,19 @@ public sealed class AlertDialog : Form
         {
             SelectSensor(existing.SensorId);
             txtMeasuredValue.Text = existing.MeasuredValue.ToString("0.##", CultureInfo.InvariantCulture);
-            SelectChoice(cboSeverity, existing.Severity, 0);
+
+            cboSensor.Enabled = false;
+            txtMeasuredValue.ReadOnly = true;
+            txtMeasuredValue.Enabled = false;
+            cboSeverity.Enabled = false;
+
+            AlertSensorOption? matchedSensor = cboSensor.SelectedItem as AlertSensorOption;
+            string evaluatedSeverity = AlertRepository.EvaluateSeverity(
+                existing.MeasuredValue,
+                matchedSensor?.MinimumThreshold,
+                matchedSensor?.MaximumThreshold,
+                severities);
+            SelectChoice(cboSeverity, evaluatedSeverity, 0);
             SelectChoice(cboStatus, existing.Status, 0);
         }
         else
@@ -316,9 +333,11 @@ public sealed class AlertDialog : Form
 
     private static string FormatSeverity(string code) => code.Trim().ToLowerInvariant() switch
     {
+        "khan_cap" or "khẩn cấp" or "urgent" => "Khẩn cấp",
         "nghiem_trong" or "critical" => "Nghiêm trọng",
         "cao" or "high" => "Cao",
         "trung_binh" or "medium" => "Trung bình",
+        "canh_bao" or "warning" => "Cảnh báo",
         "thap" or "low" => "Thấp",
         _ => code
     };

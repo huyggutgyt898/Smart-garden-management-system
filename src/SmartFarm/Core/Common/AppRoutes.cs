@@ -8,6 +8,7 @@ public static class AppRoutes
 {
     public const string Dashboard = "overview";
     public const string Greenhouses = "greenhouses";
+    public const string GrowthLogs = "growth-logs";
     public const string Members = "members";
     public const string Plants = "plants";
     public const string Seasons = "seasons";

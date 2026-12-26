@@ -52,6 +52,13 @@ namespace SmartFarm.Features.AI.Views
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 100;
             _timer.Tick += CameraTimer_Tick;
+            VisibleChanged += (_, _) =>
+            {
+                if (!Visible)
+                    _timer.Stop();
+                else if (_camera?.IsOpened() == true)
+                    _timer.Start();
+            };
 
             // Gắn sự kiện các Button
             button1.Click += button1_Click;
@@ -221,6 +228,7 @@ namespace SmartFarm.Features.AI.Views
 
             // Không cho nhấn nhiều lần
             button3.Enabled = false;
+            using var busy = SmartFarm.Core.Common.AppBusyIndicator.Begin("Đang phân tích ảnh cây trồng...");
 
             richTextBox1.Text =
                 "Đang gửi ảnh đến GROK AI...\n" +

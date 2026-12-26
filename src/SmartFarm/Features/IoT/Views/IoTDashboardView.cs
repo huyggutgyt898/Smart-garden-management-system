@@ -29,6 +29,17 @@ public partial class IoTDashboardView : UserControl
             Dock = DockStyle.Fill
         };
         Controls.Add(embeddedForm);
+        VisibleChanged += (_, _) => embeddedForm?.SetPageActive(Visible);
+        Disposed += (_, _) =>
+        {
+            IoTDashboardForm? form = embeddedForm;
+            embeddedForm = null;
+            if (form is not null && !form.IsDisposed)
+            {
+                form.Close();
+                form.Dispose();
+            }
+        };
         embeddedForm.Show();
     }
 }

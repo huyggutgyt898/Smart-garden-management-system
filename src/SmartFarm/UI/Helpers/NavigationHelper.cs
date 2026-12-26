@@ -23,8 +23,9 @@ public static class NavigationHelper
 {
     internal static IReadOnlyList<NavigationItem> Items { get; } = Array.AsReadOnly(new[]
     {
-        new NavigationItem(AppRoutes.Dashboard, "Tổng quan", SidebarIcon.Home, () => AppSession.IsTechnician ? new AlertsView() : new OverviewView()),
+        new NavigationItem(AppRoutes.Dashboard, "Tổng quan", SidebarIcon.Warning, () => AppSession.IsTechnician ? new AlertsView() : new OverviewView()),
         new NavigationItem(AppRoutes.Greenhouses, "Nhà kính", SidebarIcon.Greenhouse, () => new GardenView()),
+        new NavigationItem(AppRoutes.GrowthLogs, "Nhật ký sinh trưởng", SidebarIcon.Notebook, () => new GrowthLogsView()),
         new NavigationItem(AppRoutes.Members, "Nhân viên", SidebarIcon.People, () => new MembersView()),
         new NavigationItem(AppRoutes.Plants, "Cây trồng", SidebarIcon.Plant, () => new PlantsView()),
         new NavigationItem(AppRoutes.Seasons, "Mùa vụ", SidebarIcon.Calendar, () => new PlantingView()),

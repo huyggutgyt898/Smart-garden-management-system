@@ -180,7 +180,8 @@ public sealed class DashboardRepository
             GreenhouseQuery.Replace("/*SCOPE_PREDICATE*/", scopePredicate, StringComparison.Ordinal),
             connection))
         {
-            command.Parameters.Add(new NpgsqlParameter("scopeId", NpgsqlDbType.Bigint) { Value = scopeId });
+            if (scopeId is long value)
+                command.Parameters.Add(new NpgsqlParameter("scopeId", NpgsqlDbType.Bigint) { Value = value });
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -359,38 +360,26 @@ public sealed class DashboardRepository
             .ToArray();
     }
 
-    private static (string Predicate, long ScopeId) GetScope(User user)
+    private static (string Predicate, long? ScopeId) GetScope(User user)
     {
         if (user.IsAdmin)
         {
+            if (user.NhaKinhID is int adminGreenhouseId)
+                return ("nk.ma_nha_kinh = @scopeId", adminGreenhouseId);
+
             return (
-                """
-                EXISTS (
-                    SELECT 1
-                    FROM public.nguoi_dung nd
-                    WHERE nd.ma_nguoi_dung = @scopeId
-                      AND nd.vai_tro = 'admin'
-                      AND nd.trang_thai = 'hoat_dong'
-                      AND nd.ma_nha_kinh = nk.ma_nha_kinh
-                )
-                """,
-                user.NguoiDungID);
+                "TRUE",
+                null);
         }
 
         if (user.IsTechnician)
         {
+            if (user.NhaKinhID is not int technicianGreenhouseId)
+                throw new UnauthorizedAccessException("KTV chưa được phân công nhà kính.");
+
             return (
-                """
-                EXISTS (
-                    SELECT 1
-                    FROM public.nguoi_dung nd
-                    WHERE nd.ma_nguoi_dung = @scopeId
-                      AND nd.vai_tro = 'ktv'
-                      AND nd.trang_thai = 'hoat_dong'
-                      AND nd.ma_nha_kinh = nk.ma_nha_kinh
-                )
-                """,
-                user.NguoiDungID);
+                "nk.ma_nha_kinh = @scopeId",
+                technicianGreenhouseId);
         }
 
         throw new UnauthorizedAccessException("Tài khoản không có phạm vi nhà kính hợp lệ.");

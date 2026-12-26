@@ -20,8 +20,6 @@ public partial class ProfileView : UserControl
         InitializeComponent();
         btnEditProfile.Click += OnEditProfileClick;
         btnChangePassword.Click += OnChangePasswordClick;
-        // Nạp lại mỗi lần view hiện ra để luôn khớp với phiên đăng nhập hiện tại.
-        VisibleChanged += (_, _) => { if (Visible) LoadProfile(); };
         Load += (_, _) => LoadProfile();
     }
 

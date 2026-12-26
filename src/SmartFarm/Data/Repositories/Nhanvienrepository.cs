@@ -45,7 +45,17 @@ public sealed class NhanVienRepository
                             AND managed.ma_quan_tri_vien = u.ma_nguoi_dung))
           AND (@assigned IS NULL
                OR (u.vai_tro::text = ANY(@technicianRoles)
-                   AND (u.ma_nha_kinh IS NOT NULL) = @assigned))";
+                   AND (u.ma_nha_kinh IS NOT NULL) = @assigned))
+          AND (
+                (@onlyUnassignedTechnicians
+                 AND u.vai_tro::text = ANY(@technicianRoles)
+                 AND u.ma_nha_kinh IS NULL)
+                OR
+                (NOT @onlyUnassignedTechnicians
+                 AND (NOT @managerScope OR (
+                     u.vai_tro::text = ANY(@technicianRoles)
+                     AND u.ma_nha_kinh = @managerGreenhouseId)))
+              )";
 
     public NhanVienRepository() : this(new UserRepository()) { }
 
@@ -55,9 +65,8 @@ public sealed class NhanVienRepository
     }
 
     /// <summary>
-    /// Danh sách và tổng số dùng cùng snapshot. DaPhanCong chỉ lọc KTV;
-    /// NhaKinhID cũng xét quan hệ NhaKinh.AdminID cho người quản lý.
-    /// Tên nhà kính trên dòng vẫn là quan hệ NguoiDung.NhaKinhID.
+    /// Danh sách và tổng số dùng cùng snapshot. Admin được gắn nhà kính chỉ thấy KTV
+    /// có NguoiDung.NhaKinhID trùng nhà kính trong hồ sơ Admin.
     /// </summary>
     public async Task<EmployeePage> GetEmployeePageAsync(
         int actingUserId, EmployeeQuery query, CancellationToken cancellationToken = default)
@@ -67,18 +76,20 @@ public sealed class NhanVienRepository
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
             IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
-        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        UserAssignmentInfo actor = await RequireAccessAsync(
+            connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
 
         string[]? roles = query.VaiTro.HasValue
             ? await GetRoleLabelsAsync(connection, transaction, query.VaiTro.Value, cancellationToken).ConfigureAwait(false)
             : null;
-        string[] technicianRoles = query.DaPhanCong.HasValue
+        bool managerScope = actor.NhaKinhID.HasValue && !query.OnlyUnassignedTechnicians;
+        string[] technicianRoles = query.DaPhanCong.HasValue || managerScope || query.OnlyUnassignedTechnicians
             ? await GetRoleLabelsAsync(connection, transaction, RoleEnum.Technician, cancellationToken).ConfigureAwait(false)
             : Array.Empty<string>();
         long total;
         await using (var count = new NpgsqlCommand("SELECT COUNT(*)" + EmployeeFrom + EmployeeFilter + ";", connection, transaction))
         {
-            AddFilterParameters(count, query, roles, technicianRoles);
+            AddFilterParameters(count, query, roles, technicianRoles, actor.NhaKinhID, managerScope);
             object? value = await count.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             total = value is long number ? number : throw new InvalidOperationException("Database không trả về tổng số nhân viên hợp lệ.");
         }
@@ -89,7 +100,7 @@ public sealed class NhanVienRepository
             LIMIT @limit OFFSET @offset;";
         await using (var command = new NpgsqlCommand(sql, connection, transaction))
         {
-            AddFilterParameters(command, query, roles, technicianRoles);
+            AddFilterParameters(command, query, roles, technicianRoles, actor.NhaKinhID, managerScope);
             AddParameter(command, "limit", NpgsqlDbType.Integer, query.PageSize);
             AddParameter(command, "offset", NpgsqlDbType.Bigint, ((long)query.PageNumber - 1) * query.PageSize);
             await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -113,9 +124,16 @@ public sealed class NhanVienRepository
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
             IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
-        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        UserAssignmentInfo actor = await RequireAccessAsync(
+            connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
         EmployeeListItem? employee = await ReadEmployeeAsync(connection, transaction, employeeId, false, cancellationToken).ConfigureAwait(false);
         if (employee is null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        if (!AuthorizationService.CanManageEmployeeInScope(
+            actor.VaiTro, actor.TrangThai, actor.NhaKinhID, employee.VaiTro, employee.NhaKinhID))
         {
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return null;
@@ -130,6 +148,8 @@ public sealed class NhanVienRepository
             SoDienThoai = employee.SoDienThoai,
             VaiTro = employee.VaiTro,
             TrangThai = employee.TrangThai,
+            NhaKinhID = employee.NhaKinhID,
+            TenNhaKinh = employee.TenNhaKinh,
             PhanCongNhaKinh = employee.VaiTro == RoleEnum.Technician && employee.NhaKinhID.HasValue
                 ? new TechnicianOption
                 {
@@ -240,9 +260,13 @@ public sealed class NhanVienRepository
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
+        UserAssignmentInfo actor = await RequireAccessAsync(
+            connection, transaction, actingUserId, Permission.ManageMembers, cancellationToken).ConfigureAwait(false);
         EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
         if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!AuthorizationService.CanManageEmployeeInScope(
+            actor.VaiTro, actor.TrangThai, actor.NhaKinhID, current.VaiTro, current.NhaKinhID))
+            return new(EmployeeWriteStatus.NotFound, employeeId);
         if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
         EmployeeWriteStatus duplicate = await GetDuplicateStatusAsync(
             connection, transaction, null, email, employeeId, cancellationToken).ConfigureAwait(false);
@@ -283,9 +307,13 @@ public sealed class NhanVienRepository
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await LockEmployeeWritesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-        await RequireAccessAsync(connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
+        UserAssignmentInfo actor = await RequireAccessAsync(
+            connection, transaction, actingUserId, Permission.ManageAccounts, cancellationToken).ConfigureAwait(false);
         EmployeeListItem? current = await ReadEmployeeAsync(connection, transaction, employeeId, true, cancellationToken).ConfigureAwait(false);
         if (current is null) return new(EmployeeWriteStatus.NotFound, employeeId);
+        if (!AuthorizationService.CanManageEmployeeInScope(
+            actor.VaiTro, actor.TrangThai, actor.NhaKinhID, current.VaiTro, current.NhaKinhID))
+            return new(EmployeeWriteStatus.NotFound, employeeId);
         if (!MatchesSnapshot(current, expected)) return new(EmployeeWriteStatus.Conflict, employeeId);
         if (current.TrangThai == isActive)
         {
@@ -629,7 +657,8 @@ public sealed class NhanVienRepository
     }
 
     private static void AddFilterParameters(
-        NpgsqlCommand command, EmployeeQuery query, string[]? roles, string[] technicianRoles)
+        NpgsqlCommand command, EmployeeQuery query, string[]? roles, string[] technicianRoles,
+        int? managerGreenhouseId, bool managerScope)
     {
         string? keyword = OptionalText(query.Keyword);
         AddParameter(command, "keyword", NpgsqlDbType.Text, keyword is null ? null : "%" + EscapeLike(keyword) + "%");
@@ -638,6 +667,9 @@ public sealed class NhanVienRepository
         AddParameter(command, "active", NpgsqlDbType.Boolean, query.TrangThai);
         AddParameter(command, "greenhouseId", NpgsqlDbType.Integer, query.NhaKinhID);
         AddParameter(command, "assigned", NpgsqlDbType.Boolean, query.DaPhanCong);
+        AddParameter(command, "onlyUnassignedTechnicians", NpgsqlDbType.Boolean, query.OnlyUnassignedTechnicians);
+        AddParameter(command, "managerGreenhouseId", NpgsqlDbType.Integer, managerGreenhouseId);
+        AddParameter(command, "managerScope", NpgsqlDbType.Boolean, managerScope);
     }
 
     private static void AddParameter(NpgsqlCommand command, string name, NpgsqlDbType type, object? value) =>
@@ -673,6 +705,8 @@ public sealed class NhanVienRepository
         if (query.PageNumber <= 0 || query.PageSize <= 0 || query.PageSize > 200)
             throw new ArgumentOutOfRangeException(nameof(query), "Số trang phải dương, cỡ trang từ 1 đến 200.");
         if (query.VaiTro.HasValue) ValidateRole(query.VaiTro.Value);
+        if (query.OnlyUnassignedTechnicians && query.VaiTro is not null and not RoleEnum.Technician)
+            throw new ArgumentException("Chỉ có thể lọc KTV chưa được phân công.", nameof(query));
         if (query.NhaKinhID.HasValue) ValidateId(query.NhaKinhID.Value, nameof(query.NhaKinhID));
         if (query.DaPhanCong == false && query.NhaKinhID.HasValue)
             throw new ArgumentException("Không kết hợp chưa phân công với một nhà kính cụ thể.", nameof(query));

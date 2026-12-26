@@ -29,6 +29,11 @@ public sealed record EmployeeQuery
     /// </summary>
     public bool? DaPhanCong { get; init; }
 
+    /// <summary>
+    /// Chỉ dành cho danh sách KTV có thể thêm: chỉ trả về KTV chưa có nhà kính.
+    /// </summary>
+    public bool OnlyUnassignedTechnicians { get; init; }
+
     /// <summary>Số trang bắt đầu từ 1, cùng quy ước với GardenService.</summary>
     public int PageNumber { get; init; } = 1;
 
@@ -121,6 +126,12 @@ public sealed record EmployeeDetail
     public string? SoDienThoai { get; init; }
     public RoleEnum VaiTro { get; init; }
     public bool TrangThai { get; init; }
+
+    /// <summary>Phạm vi nhà kính trong NguoiDung; Admin NULL là Admin tổng.</summary>
+    public int? NhaKinhID { get; init; }
+
+    /// <summary>Tên nhà kính được nối từ NguoiDung.NhaKinhID.</summary>
+    public string? TenNhaKinh { get; init; }
 
     /// <summary>
     /// Phân công KTV qua NguoiDung.NhaKinhID; NULL khi chưa phân công hoặc không áp dụng.

@@ -12,7 +12,17 @@ public class TaskAssignDialog : Form
 {
     private readonly ComboBox cboTask = new() { Font = AppFonts.Body, DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     private readonly ComboBox cboReportType = new() { Font = AppFonts.Body, DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-    private readonly TextBox txtContent = new() { Font = AppFonts.Body, Multiline = true, Height = 105, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+    private readonly TextBox txtContent = new()
+    {
+        Font = AppFonts.Body,
+        Multiline = true,
+        Height = 105,
+        ScrollBars = ScrollBars.Vertical,
+        Dock = DockStyle.Fill,
+        ReadOnly = false,
+        Enabled = true,
+        TabStop = true
+    };
     private readonly TextBox txtAttachment = new() { Font = AppFonts.Body, ReadOnly = true, Dock = DockStyle.Fill };
 
     public int SelectedTaskId { get; private set; }

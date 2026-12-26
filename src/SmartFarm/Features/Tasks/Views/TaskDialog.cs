@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
 using SmartFarm.Features.Tasks.Models;
@@ -13,6 +14,8 @@ public class TaskDialog : Form
 {
     private readonly FarmTask? _existing;
     private readonly bool _isProposalMode;
+    private readonly bool _filterTechniciansByGreenhouse;
+    private readonly List<LookupItem> _technicians;
 
     private readonly TextBox txtTitle = new() { Font = AppFonts.Body, Dock = DockStyle.Fill };
     private readonly ComboBox cboGreenhouse = new() { Font = AppFonts.Body, DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
@@ -27,6 +30,14 @@ public class TaskDialog : Form
     {
         _existing = existing;
         _isProposalMode = isProposalMode;
+        _filterTechniciansByGreenhouse = AppSession.IsAdmin && AppSession.CurrentGreenhouseId is null;
+        _technicians = isProposalMode && AppSession.CurrentUser is { } currentUser
+            ? new List<LookupItem>
+            {
+                new(currentUser.NguoiDungID, $"{currentUser.HoTen} ({currentUser.TenDangNhap})", currentUser.NhaKinhID)
+            }
+            : technicians;
+        dtpDeadline.MinDate = DateTime.Today;
 
         Text = isProposalMode
             ? "Đề xuất công việc với Quản trị viên"
@@ -38,11 +49,11 @@ public class TaskDialog : Form
         MinimizeBox = false;
         BackColor = AppColors.Card;
 
-        BuildLayout(greenhouses, technicians);
+        BuildLayout(greenhouses);
         LoadValues();
     }
 
-    private void BuildLayout(List<LookupItem> greenhouses, List<LookupItem> technicians)
+    private void BuildLayout(List<LookupItem> greenhouses)
     {
         var table = new TableLayoutPanel
         {
@@ -58,10 +69,11 @@ public class TaskDialog : Form
         cboGreenhouse.DisplayMember = "Name";
         cboGreenhouse.ValueMember = "Id";
         cboGreenhouse.DataSource = greenhouses;
+        cboGreenhouse.SelectedIndexChanged += (_, _) => UpdateAssigneeOptions();
 
         cboAssignee.DisplayMember = "Name";
         cboAssignee.ValueMember = "Id";
-        cboAssignee.DataSource = technicians;
+        cboAssignee.DataSource = _technicians;
 
         cboStatus.Items.AddRange(new object[] { "Mới tạo", "Đang thực hiện", "Hoàn thành" });
         cboStatus.SelectedIndex = 0;
@@ -75,15 +87,21 @@ public class TaskDialog : Form
 
         if (_isProposalMode)
         {
+            cboGreenhouse.Enabled = false;
             cboAssignee.Enabled = false;
             cboStatus.Enabled = false;
             if (AppSession.CurrentGreenhouseId is int ghId)
                 cboGreenhouse.SelectedValue = ghId;
         }
-        else if (_existing == null)
+        else if (AppSession.CurrentGreenhouseId.HasValue)
         {
-            cboStatus.Enabled = false;
+            cboGreenhouse.Enabled = false;
         }
+
+        if (!_isProposalMode && _existing == null)
+            cboStatus.Enabled = false;
+
+        UpdateAssigneeOptions();
 
         var btnPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
         var btnSave = new AppButton { Text = _isProposalMode ? "Gửi đề xuất" : "Lưu công việc", Width = 140, Kind = ButtonKind.Primary };
@@ -127,7 +145,7 @@ public class TaskDialog : Form
 
         if (_existing == null)
         {
-            dtpDeadline.Value = DateTime.Now.AddDays(1);
+            dtpDeadline.Value = DateTime.Today.AddDays(1);
             return;
         }
 
@@ -137,7 +155,9 @@ public class TaskDialog : Form
             cboGreenhouse.SelectedValue = _existing.MaNhaKinh.Value;
         if (_existing.MaNguoiThucHien.HasValue)
             cboAssignee.SelectedValue = _existing.MaNguoiThucHien.Value;
-        dtpDeadline.Value = _existing.HanHoanThanh;
+        dtpDeadline.Value = _existing.HanHoanThanh.Date < DateTime.Today
+            ? DateTime.Today
+            : _existing.HanHoanThanh;
         cboStatus.SelectedIndex = _existing.TrangThai switch
         {
             "dang_thuc_hien" => 1,
@@ -162,6 +182,13 @@ public class TaskDialog : Form
         }
 
         var greenhouse = cboGreenhouse.SelectedItem as LookupItem;
+        if (dtpDeadline.Value.Date < DateTime.Today)
+        {
+            MessageBox.Show("Hạn hoàn thành phải từ hôm nay trở đi.", "Ngày không hợp lệ", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            dtpDeadline.Focus();
+            return;
+        }
+
         string statusCode = cboStatus.SelectedIndex switch
         {
             1 => "dang_thuc_hien",
@@ -181,7 +208,9 @@ public class TaskDialog : Form
             LoaiCongViec = _isProposalMode ? "de_xuat" : (_existing?.LoaiCongViec ?? "giao_viec"),
             HanHoanThanh = dtpDeadline.Value,
             TrangThai = _isProposalMode ? "moi_tao" : statusCode,
-            TrangThaiPheDuyet = "chua_duyet",
+            TrangThaiPheDuyet = _isProposalMode
+                ? "chua_duyet"
+                : (_existing?.TrangThaiPheDuyet ?? "da_duyet"),
             KetQuaBaoCao = _existing?.KetQuaBaoCao,
             LoaiBaoCao = _existing?.LoaiBaoCao,
             ThoiGianNop = _existing?.ThoiGianNop
@@ -189,5 +218,22 @@ public class TaskDialog : Form
 
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private void UpdateAssigneeOptions()
+    {
+        int? greenhouseId = (cboGreenhouse.SelectedItem as LookupItem)?.Id;
+        int? selectedId = (cboAssignee.SelectedItem as LookupItem)?.Id;
+        var availableTechnicians = _technicians
+            .Where(item => !_filterTechniciansByGreenhouse || item.GreenhouseId == greenhouseId)
+            .ToList();
+
+        cboAssignee.DataSource = null;
+        cboAssignee.DisplayMember = "Name";
+        cboAssignee.ValueMember = "Id";
+        cboAssignee.DataSource = availableTechnicians;
+
+        if (selectedId.HasValue && availableTechnicians.Any(item => item.Id == selectedId.Value))
+            cboAssignee.SelectedValue = selectedId.Value;
     }
 }

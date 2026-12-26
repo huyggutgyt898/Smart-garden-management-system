@@ -14,7 +14,7 @@ public sealed class AiAssistantView : UserControl
         FeaturePage.Attach(
             this,
             "Trợ lý AI",
-            "Hỗ trợ hỏi đáp và phân tích ảnh cây trồng bằng AI.",
+            "Hỗ trợ hỏi đáp về cây trồng bằng AI.",
 
             // ==========================
             // TAB 1: HỎI ĐÁP AI
@@ -22,14 +22,6 @@ public sealed class AiAssistantView : UserControl
             new FeatureTab(
                 "Hỏi đáp",
                 new AiChatView()
-            ),
-
-            // ==========================
-            // TAB 2: PHÂN TÍCH ẢNH
-            // ==========================
-            new FeatureTab(
-                "Phân tích ảnh",
-                new AiCameraView()
             )
         );
     }

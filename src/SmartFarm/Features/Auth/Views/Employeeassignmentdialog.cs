@@ -33,6 +33,7 @@ public class EmployeeAssignmentDialog : Form
     private readonly EmployeeListItem employee;
     private readonly int? currentGreenhouseId;
     private readonly string currentGreenhouseName;
+    private readonly IReadOnlyList<GardenDto>? allowedGreenhouses;
 
     private readonly DataPane pane = new(new[] { "Mã", "Tên nhà kính", "Vị trí", "Người quản lý" }) { Dock = DockStyle.Fill };
     private readonly Label lblStatus = new()
@@ -59,6 +60,10 @@ public class EmployeeAssignmentDialog : Form
     public EmployeeAssignmentDialog(EmployeeListItem employee) : this(employee, new NhanVienService()) { }
 
     public EmployeeAssignmentDialog(EmployeeListItem employee, NhanVienService service)
+        : this(employee, service, null) { }
+
+    public EmployeeAssignmentDialog(
+        EmployeeListItem employee, NhanVienService service, IReadOnlyList<GardenDto>? allowedGreenhouses)
     {
         // Lớp bảo vệ thứ nhất; Service vẫn đọc lại quyền từ database.
         FeaturePage.Demand(Permission.ManageMembers);
@@ -68,6 +73,11 @@ public class EmployeeAssignmentDialog : Form
             throw new ArgumentException("Chỉ phân công nhà kính cho kỹ thuật viên.", nameof(employee));
         this.employee = employee;
         this.service = service ?? throw new ArgumentNullException(nameof(service));
+        this.allowedGreenhouses = allowedGreenhouses is null
+            ? null
+            : new List<GardenDto>(allowedGreenhouses).AsReadOnly();
+        if (this.allowedGreenhouses is { Count: 0 })
+            throw new ArgumentException("Danh sách nhà kính được phép không được rỗng.", nameof(allowedGreenhouses));
         currentGreenhouseId = employee.NhaKinhID;
         currentGreenhouseName = currentGreenhouseId.HasValue
             ? (string.IsNullOrWhiteSpace(employee.TenNhaKinh) ? "#" + currentGreenhouseId : employee.TenNhaKinh!)
@@ -150,17 +160,24 @@ public class EmployeeAssignmentDialog : Form
         loadCts = cts;
         try
         {
-            Result<IReadOnlyList<GardenDto>> result = await service.GetGardensAsync(null, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested) return;
-            if (result.IsFailure)
+            IReadOnlyList<GardenDto> gardens;
+            if (allowedGreenhouses is null)
             {
-                if (IsFatal(result.ErrorKind)) { CloseWithWarning(result.Message); return; }
-                pane.ShowError(result.Message);
-                return;
-            }
+                Result<IReadOnlyList<GardenDto>> result = await service.GetGardensAsync(null, cts.Token);
+                if (IsDisposed || cts.IsCancellationRequested) return;
+                if (result.IsFailure)
+                {
+                    if (IsFatal(result.ErrorKind)) { CloseWithWarning(result.Message); return; }
+                    pane.ShowError(result.Message);
+                    return;
+                }
 
+                gardens = result.Data ?? Array.Empty<GardenDto>();
+            }
+            else
+                gardens = allowedGreenhouses;
             var rows = new List<DataRowItem>();
-            foreach (GardenDto garden in result.Data ?? Array.Empty<GardenDto>())
+            foreach (GardenDto garden in gardens)
             {
                 string name = garden.NhaKinhID == currentGreenhouseId ? garden.TenNhaKinh + " (hiện tại)" : garden.TenNhaKinh;
                 rows.Add(new DataRowItem(new[]
@@ -234,9 +251,12 @@ public class EmployeeAssignmentDialog : Form
         Result<AssignmentOutcome>? result = null;
         try
         {
-            result = currentGreenhouseId is int fromId
-                ? await service.TransferTechnicianAsync(employee.NguoiDungID, fromId, target.NhaKinhID, confirmed: true, cts.Token)
-                : await service.AssignTechnicianAsync(target.NhaKinhID, employee.NguoiDungID, null, cts.Token);
+            result = allowedGreenhouses is not null
+                ? await service.AssignTechnicianToManagedGreenhouseAsync(
+                    target.NhaKinhID, employee.NguoiDungID, currentGreenhouseId, cts.Token)
+                : currentGreenhouseId is int fromId
+                    ? await service.TransferTechnicianAsync(employee.NguoiDungID, fromId, target.NhaKinhID, confirmed: true, cts.Token)
+                    : await service.AssignTechnicianAsync(target.NhaKinhID, employee.NguoiDungID, null, cts.Token);
         }
         catch (OperationCanceledException)
         {

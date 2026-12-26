@@ -525,9 +525,10 @@ public class UserRepository
         };
         if (!AuthorizationService.HasPermission(safeUser, permission))
             throw new UnauthorizedAccessException("Bạn không có quyền thực hiện thao tác này.");
-        if (actor.VaiTro == RoleEnum.Technician &&
-            (!actor.NhaKinhID.HasValue || (greenhouseId.HasValue && actor.NhaKinhID != greenhouseId)))
-            throw new UnauthorizedAccessException("Nhà kính không nằm trong phân công hiện tại của bạn.");
+        if (actor.VaiTro == RoleEnum.Technician && !actor.NhaKinhID.HasValue)
+            throw new UnauthorizedAccessException("Tài khoản không có nhà kính được phân công.");
+        if (greenhouseId.HasValue && !AuthorizationService.CanAccessGreenhouse(safeUser, greenhouseId.Value))
+            throw new UnauthorizedAccessException("Nhà kính nằm ngoài phạm vi được giao của bạn.");
         return actor;
     }
 

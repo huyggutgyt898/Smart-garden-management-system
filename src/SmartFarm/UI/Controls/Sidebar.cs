@@ -15,6 +15,8 @@ public sealed class Sidebar : UserControl
     private readonly Dictionary<string, MenuButton> buttons = new(StringComparer.Ordinal);
     private readonly ToolTip toolTip = new();
     private bool fittingMenu;
+    private LinkLabel? userName;
+    private Label? userRole;
 
     public event Action<string>? Navigate;
     public event Action? ChangePasswordRequested;
@@ -49,13 +51,21 @@ public sealed class Sidebar : UserControl
         layout.Controls.Add(menu, 0, 1);
         layout.Controls.Add(BuildUserFooter(), 0, 2);
         Controls.Add(layout);
+        AppSession.CurrentUserChanged += OnCurrentUserChanged;
 
         bool designMode = LicenseManager.UsageMode == LicenseUsageMode.Designtime;
         foreach (NavigationItem page in NavigationHelper.Items)
         {
+            if (AppSession.IsAdmin &&
+                string.Equals(page.Route, AppRoutes.IoT, StringComparison.Ordinal))
+                continue;
             if (!designMode && !AuthorizationService.CanAccess(page.Route)) continue;
             string title = NavigationHelper.DisplayTitle(page);
-            var button = new MenuButton(title, SidebarIcons.Create(page.Icon))
+            SidebarIcon iconKind = string.Equals(page.Route, AppRoutes.Dashboard, StringComparison.Ordinal)
+                && !AppSession.IsTechnician
+                    ? SidebarIcon.Home
+                    : page.Icon;
+            var button = new MenuButton(title, SidebarIcons.Create(iconKind))
             {
                 Name = "menu_" + page.Route, TabIndex = menu.Controls.Count,
                 Margin = new Padding(0, 0, 0, 3), Width = 226, Height = 46,
@@ -119,7 +129,7 @@ public sealed class Sidebar : UserControl
         footer.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         footer.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        var name = new LinkLabel
+        userName = new LinkLabel
         {
             Text = user?.HoTen ?? string.Empty, AutoEllipsis = true, Dock = DockStyle.Fill,
             LinkColor = Color.White, ActiveLinkColor = Color.White, VisitedLinkColor = Color.White,
@@ -127,15 +137,16 @@ public sealed class Sidebar : UserControl
             TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty,
             AccessibleName = "Mở tài khoản cá nhân"
         };
-        name.LinkClicked += (_, _) => Navigate?.Invoke(AppRoutes.Profile);
-        toolTip.SetToolTip(name, user?.HoTen ?? string.Empty);
-        footer.Controls.Add(name, 0, 0);
-        footer.Controls.Add(new Label
+        userName.LinkClicked += (_, _) => Navigate?.Invoke(AppRoutes.Profile);
+        toolTip.SetToolTip(userName, user?.HoTen ?? string.Empty);
+        footer.Controls.Add(userName, 0, 0);
+        userRole = new Label
         {
             Text = user?.RoleDisplayName ?? string.Empty, AutoEllipsis = true, Dock = DockStyle.Fill,
             ForeColor = Color.FromArgb(190, 232, 213), Font = AppFonts.Small,
             TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
-        }, 0, 1);
+        };
+        footer.Controls.Add(userRole, 0, 1);
         var actions = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
@@ -163,6 +174,29 @@ public sealed class Sidebar : UserControl
         return footer;
     }
 
+    private void OnCurrentUserChanged()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(RefreshUser);
+            return;
+        }
+        RefreshUser();
+    }
+
+    private void RefreshUser()
+    {
+        var user = AppSession.CurrentUser;
+        if (userName is not null)
+        {
+            userName.Text = user?.HoTen ?? string.Empty;
+            toolTip.SetToolTip(userName, user?.HoTen ?? string.Empty);
+        }
+        if (userRole is not null)
+            userRole.Text = user?.RoleDisplayName ?? string.Empty;
+    }
+
     private void FitMenuWidth()
     {
         if (fittingMenu) return;
@@ -183,7 +217,11 @@ public sealed class Sidebar : UserControl
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) toolTip.Dispose();
+        if (disposing)
+        {
+            AppSession.CurrentUserChanged -= OnCurrentUserChanged;
+            toolTip.Dispose();
+        }
         base.Dispose(disposing);
     }
 

@@ -57,18 +57,59 @@ public sealed class NhanVienService
         {
             string? error = ValidateQuery(query);
             if (error is not null) return Result<EmployeePage>.Failure(error);
-            EmployeeQuery normalized = query! with { Keyword = NormalizeOptionalText(query!.Keyword) };
+            EmployeeQuery validatedQuery = query!;
+            if (validatedQuery.OnlyUnassignedTechnicians)
+                return Result<EmployeePage>.Failure(ResultErrorKind.Unauthorized,
+                    "Danh sách KTV chưa phân công chỉ được tải bằng chức năng thêm KTV.");
+            EmployeeQuery normalized = validatedQuery with { Keyword = NormalizeOptionalText(validatedQuery.Keyword) };
             EmployeePage page = await employees.GetEmployeePageAsync(actorId, normalized, ct).ConfigureAwait(false);
+            return Result<EmployeePage>.Success(page);
+        }, cancellationToken);
+
+    public Task<Result<EmployeePage>> GetAssignableTechniciansAsync(
+        EmployeeQuery? query, CancellationToken cancellationToken = default) =>
+        ExecuteWithActorAsync(Permission.ManageMembers, async (actorId, _, actor, ct) =>
+        {
+            if (actor.NhaKinhID is null)
+                return Result<EmployeePage>.Failure(ResultErrorKind.Unauthorized,
+                    "Danh sách KTV này chỉ dành cho Admin quản lý nhà kính.");
+            if (query is null) return Result<EmployeePage>.Failure("Yêu cầu tải danh sách KTV không hợp lệ.");
+
+            var candidateQuery = query with
+            {
+                Keyword = NormalizeOptionalText(query.Keyword),
+                VaiTro = RoleEnum.Technician,
+                TrangThai = true,
+                NhaKinhID = null,
+                DaPhanCong = null,
+                OnlyUnassignedTechnicians = true
+            };
+            string? error = ValidateQuery(candidateQuery);
+            if (error is not null) return Result<EmployeePage>.Failure(error);
+
+            EmployeePage page = await employees.GetEmployeePageAsync(actorId, candidateQuery, ct).ConfigureAwait(false);
             return Result<EmployeePage>.Success(page);
         }, cancellationToken);
 
     public Task<Result<EmployeeDetail>> GetEmployeeDetailAsync(
         int employeeId, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageMembers, async (actorId, _, ct) =>
+        ExecuteWithActorAsync(Permission.ManageMembers, async (actorId, _, actor, ct) =>
         {
             if (employeeId <= 0) return InvalidEmployeeId<EmployeeDetail>();
             EmployeeDetail? detail = await employees.GetEmployeeDetailAsync(actorId, employeeId, ct).ConfigureAwait(false);
-            return detail is null ? EmployeeNotFound<EmployeeDetail>() : Result<EmployeeDetail>.Success(detail);
+            return detail is null || !CanManageEmployee(actor, detail)
+                ? EmployeeNotFound<EmployeeDetail>()
+                : Result<EmployeeDetail>.Success(detail);
+        }, cancellationToken);
+
+    public Task<Result<GardenDto>> GetCurrentManagedGreenhouseAsync(
+        CancellationToken cancellationToken = default) =>
+        ExecuteWithActorAsync(Permission.ManageGreenhouses, async (_, _, actor, ct) =>
+        {
+            if (actor.NhaKinhID is not int greenhouseId)
+                return Result<GardenDto>.Failure(ResultErrorKind.Unauthorized,
+                    "Tài khoản Admin này chưa được gắn với một nhà kính cụ thể.");
+            return await gardens.GetGardenAsync(greenhouseId, ct).ConfigureAwait(false);
         }, cancellationToken);
 
     /// <summary>
@@ -78,8 +119,11 @@ public sealed class NhanVienService
     /// </summary>
     public Task<Result<int>> CreateEmployeeAsync(
         EmployeeCreateRequest? input, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageAccounts, async (actorId, session, ct) =>
+        ExecuteWithActorAsync(Permission.ManageAccounts, async (actorId, session, actor, ct) =>
         {
+            if (actor.NhaKinhID.HasValue)
+                return Result<int>.Failure(ResultErrorKind.Unauthorized,
+                    "Admin quản lý nhà kính chỉ được thêm KTV đã có tài khoản.");
             if (input is null) return Result<int>.Failure("Vui lòng nhập thông tin nhân viên.");
             if (!TryNormalizeProfile(input.HoTen, input.Email, input.SoDienThoai, out EmployeeUpdateRequest profile, out string error))
                 return Result<int>.Failure(error);
@@ -107,14 +151,15 @@ public sealed class NhanVienService
     public Task<Result<int>> UpdateEmployeeAsync(
         int employeeId, EmployeeUpdateRequest? input, EmployeeSnapshot? expected,
         CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageMembers, async (actorId, session, ct) =>
+        ExecuteWithActorAsync(Permission.ManageMembers, async (actorId, session, actor, ct) =>
         {
             string? error = ValidateEmployeeSnapshot(employeeId, expected);
             if (error is not null) return Result<int>.Failure(error);
             if (input is null) return Result<int>.Failure("Vui lòng nhập thông tin hồ sơ.");
             if (!TryNormalizeProfile(input.HoTen, input.Email, input.SoDienThoai, out EmployeeUpdateRequest profile, out string profileError))
                 return Result<int>.Failure(profileError);
-            if (await employees.GetEmployeeDetailAsync(actorId, employeeId, ct).ConfigureAwait(false) is null)
+            EmployeeDetail? current = await employees.GetEmployeeDetailAsync(actorId, employeeId, ct).ConfigureAwait(false);
+            if (current is null || !CanManageEmployee(actor, current))
                 return EmployeeNotFound<int>();
             if (await employees.EmailExistsAsync(profile.Email, employeeId, ct).ConfigureAwait(false))
                 return Result<int>.Failure("Email này đã được tài khoản khác sử dụng.");
@@ -127,14 +172,14 @@ public sealed class NhanVienService
 
     public Task<Result<int>> SetEmployeeActiveAsync(
         int employeeId, bool isActive, EmployeeSnapshot? expected, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageAccounts, async (actorId, session, ct) =>
+        ExecuteWithActorAsync(Permission.ManageAccounts, async (actorId, session, actor, ct) =>
         {
             string? error = ValidateEmployeeSnapshot(employeeId, expected);
             if (error is not null) return Result<int>.Failure(error);
             if (employeeId == actorId && !isActive)
                 return Result<int>.Failure("Bạn không thể tự khóa tài khoản trong chức năng quản trị nhân viên.");
             EmployeeDetail? current = await employees.GetEmployeeDetailAsync(actorId, employeeId, ct).ConfigureAwait(false);
-            if (current is null) return EmployeeNotFound<int>();
+            if (current is null || !CanManageEmployee(actor, current)) return EmployeeNotFound<int>();
             if (!IsSameSession(session, actorId)) return SessionChanged<int>();
             EmployeeWriteResult write = await employees.SetEmployeeActiveAsync(
                 actorId, employeeId, isActive, expected!, ct).ConfigureAwait(false);
@@ -147,8 +192,11 @@ public sealed class NhanVienService
 
     public Task<Result<int>> ChangeEmployeeRoleAsync(
         int employeeId, RoleEnum newRole, EmployeeSnapshot? expected, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.AssignRoles, async (actorId, session, ct) =>
+        ExecuteWithActorAsync(Permission.AssignRoles, async (actorId, session, actor, ct) =>
         {
+            if (actor.NhaKinhID.HasValue)
+                return Result<int>.Failure(ResultErrorKind.Unauthorized,
+                    "Admin quản lý nhà kính không được đổi vai trò tài khoản.");
             string? error = ValidateEmployeeSnapshot(employeeId, expected) ?? ValidateRole(newRole);
             if (error is not null) return Result<int>.Failure(error);
             if (employeeId == actorId && newRole != RoleEnum.Admin)
@@ -165,8 +213,11 @@ public sealed class NhanVienService
     /// </summary>
     public Task<Result<int>> DeleteEmployeeAsync(
         int employeeId, EmployeeSnapshot? expected, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageAccounts, async (actorId, session, ct) =>
+        ExecuteWithActorAsync(Permission.ManageAccounts, async (actorId, session, actor, ct) =>
         {
+            if (actor.NhaKinhID.HasValue)
+                return Result<int>.Failure(ResultErrorKind.Unauthorized,
+                    "Admin quản lý nhà kính không được xóa tài khoản.");
             string? error = ValidateEmployeeSnapshot(employeeId, expected);
             if (error is not null) return Result<int>.Failure(error);
             if (employeeId == actorId)
@@ -184,8 +235,11 @@ public sealed class NhanVienService
     /// <summary>Số lượng xem trước; không dùng để thay thế kiểm tra nguyên tử khi khóa tài khoản.</summary>
     public Task<Result<long>> CountActiveAdminsAsync(
         int? excludeEmployeeId = null, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(Permission.ManageAccounts, async (actorId, _, ct) =>
+        ExecuteWithActorAsync(Permission.ManageAccounts, async (actorId, _, actor, ct) =>
         {
+            if (actor.NhaKinhID.HasValue)
+                return Result<long>.Failure(ResultErrorKind.Unauthorized,
+                    "Admin quản lý nhà kính không được quản trị tài khoản Admin.");
             if (excludeEmployeeId is <= 0) return InvalidEmployeeId<long>();
             long count = await employees.CountActiveAdminsAsync(actorId, excludeEmployeeId, ct).ConfigureAwait(false);
             return Result<long>.Success(count);
@@ -217,6 +271,42 @@ public sealed class NhanVienService
             gardens.AssignTechnicianAsync(greenhouseId, technicianId, expectedCurrentGreenhouseId, ct),
             cancellationToken, writesData: true);
 
+    public Task<Result<AssignmentOutcome>> AssignTechnicianToManagedGreenhouseAsync(
+        int greenhouseId, int technicianId, int? expectedCurrentGreenhouseId,
+        CancellationToken cancellationToken = default) =>
+        ExecuteWithActorAsync(Permission.ManageGreenhouses, async (_, _, actor, ct) =>
+        {
+            if (actor.NhaKinhID is not int managedGreenhouseId)
+                return Result<AssignmentOutcome>.Failure(ResultErrorKind.Unauthorized,
+                    "Chức năng này chỉ dành cho Admin quản lý nhà kính.");
+            if (greenhouseId <= 0 || technicianId <= 0
+                || expectedCurrentGreenhouseId is <= 0
+                || greenhouseId != managedGreenhouseId
+                || expectedCurrentGreenhouseId.HasValue)
+                return Result<AssignmentOutcome>.Failure("Thông tin phân công KTV không hợp lệ.");
+
+            return await gardens.AssignTechnicianAsync(
+                greenhouseId, technicianId, expectedCurrentGreenhouseId, ct).ConfigureAwait(false);
+        }, cancellationToken, writesData: true);
+
+    public Task<Result<AssignmentOutcome>> UnassignTechnicianFromManagedGreenhouseAsync(
+        int greenhouseId, int technicianId, CancellationToken cancellationToken = default) =>
+        ExecuteWithActorAsync(Permission.ManageGreenhouses, async (actorId, _, actor, ct) =>
+        {
+            if (actor.NhaKinhID is not int managedGreenhouseId)
+                return Result<AssignmentOutcome>.Failure(ResultErrorKind.Unauthorized,
+                    "Chức năng này chỉ dành cho Admin quản lý nhà kính.");
+            if (greenhouseId <= 0 || technicianId <= 0 || greenhouseId != managedGreenhouseId)
+                return Result<AssignmentOutcome>.Failure("Thông tin gỡ phân công KTV không hợp lệ.");
+
+            EmployeeDetail? employee = await employees.GetEmployeeDetailAsync(actorId, technicianId, ct).ConfigureAwait(false);
+            if (employee is null || !CanManageEmployee(actor, employee)
+                || employee.PhanCongNhaKinh?.NhaKinhID != managedGreenhouseId)
+                return EmployeeNotFound<AssignmentOutcome>();
+
+            return await gardens.UnassignTechnicianAsync(greenhouseId, technicianId, ct).ConfigureAwait(false);
+        }, cancellationToken, writesData: true);
+
     /// <summary>UI xác nhận trước, truyền nhà kính nguồn đã hiển thị; không thay snapshot bằng dữ liệu mới đọc.</summary>
     public Task<Result<AssignmentOutcome>> TransferTechnicianAsync(
         int technicianId, int expectedGreenhouseId, int newGreenhouseId, bool confirmed,
@@ -231,9 +321,16 @@ public sealed class NhanVienService
         ExecuteAsync(Permission.ManageGreenhouses, (_, _, ct) =>
             gardens.UnassignTechnicianAsync(greenhouseId, technicianId, ct), cancellationToken, writesData: true);
 
-    private async Task<Result<T>> ExecuteAsync<T>(Permission permission,
+    private Task<Result<T>> ExecuteAsync<T>(Permission permission,
         Func<int, User, CancellationToken, Task<Result<T>>> operation, CancellationToken cancellationToken,
-        bool writesData = false)
+        bool writesData = false) =>
+        ExecuteWithActorAsync(permission,
+            (actorId, session, _, ct) => operation(actorId, session, ct),
+            cancellationToken, writesData);
+
+    private async Task<Result<T>> ExecuteWithActorAsync<T>(Permission permission,
+        Func<int, User, UserAssignmentInfo, CancellationToken, Task<Result<T>>> operation,
+        CancellationToken cancellationToken, bool writesData = false)
     {
         User? session = AppSession.CurrentUser;
         if (session is null) return Result<T>.Failure(ResultErrorKind.Unauthorized, "Bạn chưa đăng nhập.");
@@ -261,7 +358,7 @@ public sealed class NhanVienService
             if (actor.VaiTro != RoleEnum.Admin || !AuthorizationService.HasPermission(freshUser, permission))
                 return Result<T>.Failure(ResultErrorKind.Unauthorized, "Chức năng quản trị nhân viên chỉ dành cho Admin đang hoạt động.");
 
-            Result<T> result = await operation(actorId, session, cancellationToken).ConfigureAwait(false);
+            Result<T> result = await operation(actorId, session, actor, cancellationToken).ConfigureAwait(false);
             if (IsSameSession(session, actorId)) return result;
             // Thành công ghi có nghĩa Repository đã commit. Không đổi thành "thêm thất bại"
             // chỉ vì người dùng đăng xuất/đổi phiên trong lúc chờ; giữ ID/kết quả để đối chiếu.
@@ -300,6 +397,14 @@ public sealed class NhanVienService
             return Result<T>.Failure(ResultErrorKind.Unexpected, "Không thể hoàn tất thao tác. " + OutcomeAdvice(writesData));
         }
     }
+
+    private static bool CanManageEmployee(UserAssignmentInfo actor, EmployeeDetail employee) =>
+        AuthorizationService.CanManageEmployeeInScope(
+            actor.VaiTro,
+            actor.TrangThai,
+            actor.NhaKinhID,
+            employee.VaiTro,
+            employee.VaiTro == RoleEnum.Technician ? employee.PhanCongNhaKinh?.NhaKinhID : null);
 
     private static Result<int> MapWrite(EmployeeWriteResult result, string successMessage, int? expectedId = null) =>
         result.Status switch

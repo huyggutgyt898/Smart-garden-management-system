@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
+using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -26,6 +28,16 @@ public partial class MembersView : UserControl
     private readonly AppComboBox assigned = new() { Width = 155 };
     private readonly AppComboBox greenhouse = new() { Width = 190 };
     private readonly AppButton refresh = new() { Text = "Làm mới", Kind = ButtonKind.Secondary, Width = 110 };
+    private readonly AppButton export = new()
+    {
+        Text = "\uE896",
+        Font = new Font("Segoe MDL2 Assets", 14F),
+        Kind = ButtonKind.Secondary,
+        Width = 38,
+        Height = 36,
+        AccessibleName = "Xuất danh sách nhân viên ra Excel",
+        AccessibleDescription = "Xuất toàn bộ nhân viên khớp bộ lọc hiện tại"
+    };
     private readonly AppButton add = new() { Text = "Thêm kỹ thuật viên", Width = 155 };
     private readonly AppButton edit = new() { Text = "Sửa hồ sơ", Kind = ButtonKind.Secondary, Width = 115 };
     private readonly AppButton detail = new() { Text = "Chi tiết", Kind = ButtonKind.Secondary, Width = 100 };
@@ -44,14 +56,17 @@ public partial class MembersView : UserControl
         AutoEllipsis = true,
         TextAlign = ContentAlignment.MiddleLeft
     };
-    private readonly DataPane pane = new(new[] { "Mã", "Họ và tên", "Tên đăng nhập", "Email", "Số điện thoại", "Vai trò", "Trạng thái", "Nhà kính" });
+    private readonly DataPane pane;
     private readonly System.Windows.Forms.Timer searchTimer = new() { Interval = 350 };
+    private readonly ToolTip exportToolTip = new();
     private CancellationTokenSource? loadCts;
+    private CancellationTokenSource? exportCts;
     private int loadVersion;
     private int pageNumber = 1;
     private long totalCount;
     private const int PageSize = 50;
     private bool loading, acting, hasPage, suppressFilters, released;
+    private bool isGlobalAdmin;
     private EmployeeListItem? Selected => pane.SelectedTag as EmployeeListItem;
 
     public MembersView() : this(new NhanVienService()) { }
@@ -59,7 +74,11 @@ public partial class MembersView : UserControl
     {
         FeaturePage.Demand(Permission.ManageMembers);
         this.service = service ?? throw new ArgumentNullException(nameof(service));
+        isGlobalAdmin = AppSession.IsAdmin && AppSession.CurrentGreenhouseId is null;
         InitializeComponent();
+        pane = new DataPane(isGlobalAdmin
+            ? new[] { "Mã", "Họ và tên", "Tên đăng nhập", "Email", "Số điện thoại", "Vai trò", "Trạng thái", "Nhà kính" }
+            : new[] { "Mã", "Họ và tên", "Tên đăng nhập", "Email", "Số điện thoại", "Trạng thái", "Nhà kính" });
         search.Input.PlaceholderText = "Tìm tên, tài khoản, email, điện thoại...";
         role.Items.AddRange(new object[] { "Tất cả vai trò", "Quản trị viên", "Kỹ thuật viên" });
         active.Items.AddRange(new object[] { "Mọi trạng thái", "Hoạt động", "Đã khóa" });
@@ -73,18 +92,28 @@ public partial class MembersView : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
-        layout.Controls.Add(Toolbar(search, role, active, assigned, greenhouse, refresh), 0, 0);
-        layout.Controls.Add(Toolbar(add, detail, edit, assignment, unassign, changeRole, toggleActive, delete), 0, 1);
+        layout.Controls.Add(isGlobalAdmin
+            ? Toolbar(search, role, active, assigned, greenhouse, refresh, export)
+            : Toolbar(search, refresh), 0, 0);
+        layout.Controls.Add(isGlobalAdmin
+            ? Toolbar(add, detail, edit, assignment, unassign, changeRole, toggleActive, delete)
+            : Toolbar(add, detail, edit, toggleActive, unassign), 0, 1);
         layout.Controls.Add(notice, 0, 2);
         pane.Dock = DockStyle.Fill;
         layout.Controls.Add(pane, 0, 3);
         layout.Controls.Add(Toolbar(previous, pageLabel, next), 0, 4);
-        FeaturePage.Attach(this, "Nhân viên", "Hồ sơ, tài khoản và phân công nhà kính — quản trị bởi Admin.",
+        FeaturePage.Attach(this, "Nhân viên", isGlobalAdmin
+                ? "Quản trị toàn bộ tài khoản và nhà kính."
+                : "Chỉ hiển thị KTV thuộc nhà kính do bạn quản lý.",
             new FeatureTab("Nhân viên & tài khoản", layout));
         search.SearchTextChanged += OnSearchChanged;
         searchTimer.Tick += OnSearchTick;
-        foreach (AppComboBox combo in new[] { role, active, assigned, greenhouse }) combo.SelectedIndexChanged += OnFilterChanged;
+        if (isGlobalAdmin)
+            foreach (AppComboBox combo in new[] { role, active, assigned, greenhouse })
+                combo.SelectedIndexChanged += OnFilterChanged;
         refresh.Click += OnRefresh;
+        exportToolTip.SetToolTip(export, "Xuất danh sách nhân viên ra Excel");
+        export.Click += OnExport;
         previous.Click += OnPrevious;
         next.Click += OnNext;
         add.Click += OnAdd;
@@ -96,7 +125,7 @@ public partial class MembersView : UserControl
         toggleActive.Click += OnToggleActive;
         delete.Click += OnDelete;
         pane.Grid.SelectionChanged += OnSelectionChanged;
-        pane.Grid.CellDoubleClick += OnDoubleClick;
+        pane.Grid.CellDoubleClick += OnGridCellDoubleClick;
         pane.RetryClicked += OnRefresh;
         Load += OnLoad;
         UpdateControls();
@@ -116,7 +145,7 @@ public partial class MembersView : UserControl
         foreach (Control control in controls) { control.Margin = new Padding(0, 3, 8, 3); bar.Controls.Add(control); }
         return bar;
     }
-    public Task RefreshAsync() => LoadAsync(refreshGardens: true);
+    public Task RefreshAsync() => LoadAsync(refreshGardens: isGlobalAdmin);
     private async void OnLoad(object? sender, EventArgs e)
     { if (LicenseManager.UsageMode != LicenseUsageMode.Designtime) await RefreshAsync(); }
     private void OnSearchChanged(object? sender, EventArgs e)
@@ -135,16 +164,115 @@ public partial class MembersView : UserControl
     private async void OnFilterChanged(object? sender, EventArgs e)
     { if (!suppressFilters && !acting) { pageNumber = 1; await LoadAsync(); } }
     private async void OnRefresh(object? sender, EventArgs e) { if (!acting) await RefreshAsync(); }
+    private async void OnExport(object? sender, EventArgs e)
+    {
+        if (!isGlobalAdmin || !CanAct(Permission.ManageMembers)) return;
+
+        using var dialog = new SaveFileDialog
+        {
+            Filter = "Excel Workbook (*.xlsx)|*.xlsx",
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = "NhanVien_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".xlsx",
+            Title = "Xuất danh sách nhân viên"
+        };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        exportCts = cts;
+        acting = true;
+        searchTimer.Stop();
+        UpdateControls();
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang xuất danh sách nhân viên...");
+        try
+        {
+            var employees = new List<EmployeeListItem>();
+            var employeeIds = new HashSet<int>();
+            long expectedTotal = -1;
+            int exportPage = 1;
+            while (true)
+            {
+                Result<EmployeePage> result = await service.GetEmployeePageAsync(
+                    CreateQuery(exportPage, 200), cts.Token);
+                if (released || cts.IsCancellationRequested) return;
+                if (result.IsFailure || result.Data is null)
+                {
+                    MessageBox.Show(this,
+                        result.IsFailure ? result.Message : "Database không trả về danh sách nhân viên hợp lệ.",
+                        "Không thể xuất Excel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                EmployeePage page = result.Data;
+                if (expectedTotal < 0) expectedTotal = page.TotalCount;
+                else if (page.TotalCount != expectedTotal)
+                    throw new InvalidOperationException("Danh sách đã thay đổi trong lúc xuất. Hãy tải lại rồi thử lại.");
+
+                foreach (EmployeeListItem employee in page.Items)
+                {
+                    if (!employeeIds.Add(employee.NguoiDungID))
+                        throw new InvalidOperationException("Danh sách đã thay đổi trong lúc xuất. Hãy tải lại rồi thử lại.");
+                    employees.Add(employee);
+                }
+
+                if (employees.Count >= expectedTotal) break;
+                if (page.Items.Count == 0)
+                    throw new InvalidOperationException("Không thể đọc đủ danh sách nhân viên. Hãy tải lại rồi thử lại.");
+                exportPage++;
+            }
+
+            await Task.Run(
+                () => EmployeeExcelService.Write(dialog.FileName, employees, cts.Token),
+                cts.Token);
+            if (released) return;
+            ShowNotice("Đã xuất " + employees.Count + " nhân viên ra Excel.", false);
+            MessageBox.Show(this, "Đã xuất " + employees.Count + " nhân viên ra tệp Excel.",
+                "Xuất Excel hoàn tất", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!released)
+                MessageBox.Show(this, "Quá thời gian xuất dữ liệu. Hãy thử lại.",
+                    "Không thể xuất Excel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            if (!released)
+                MessageBox.Show(this, "Không thể xuất danh sách nhân viên: " + exception.Message,
+                    "Không thể xuất Excel", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (ReferenceEquals(exportCts, cts)) exportCts = null;
+            acting = false;
+            if (!released) UpdateControls();
+        }
+    }
+
+    private EmployeeQuery CreateQuery(int requestedPage, int pageSize) => new()
+    {
+        Keyword = search.SearchText,
+        VaiTro = isGlobalAdmin
+            ? role.SelectedIndex switch { 1 => RoleEnum.Admin, 2 => RoleEnum.Technician, _ => null }
+            : RoleEnum.Technician,
+        TrangThai = isGlobalAdmin ? active.SelectedIndex switch { 1 => true, 2 => false, _ => null } : null,
+        DaPhanCong = isGlobalAdmin ? assigned.SelectedIndex switch { 1 => true, 2 => false, _ => null } : null,
+        NhaKinhID = isGlobalAdmin ? (greenhouse.SelectedItem as GardenChoice)?.Id : null,
+        PageNumber = requestedPage,
+        PageSize = pageSize
+    };
     private async void OnPrevious(object? sender, EventArgs e)
     { if (pageNumber > 1 && !acting && !loading) { pageNumber--; await LoadAsync(); } }
     private async void OnNext(object? sender, EventArgs e)
     { if ((long)pageNumber * PageSize < totalCount && !acting && !loading) { pageNumber++; await LoadAsync(); } }
     private void OnSelectionChanged(object? sender, EventArgs e) => UpdateControls();
-    private void OnDoubleClick(object? sender, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OnDetail(sender, EventArgs.Empty); }
 
     private async Task LoadAsync(int? preferId = null, bool refreshGardens = false)
     {
         if (released || acting) return;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải danh sách nhân viên...");
         searchTimer.Stop();
         loadCts?.Cancel();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -181,16 +309,7 @@ public partial class MembersView : UserControl
                 }
                 finally { suppressFilters = false; }
             }
-            var query = new EmployeeQuery
-            {
-                Keyword = search.SearchText,
-                VaiTro = role.SelectedIndex switch { 1 => RoleEnum.Admin, 2 => RoleEnum.Technician, _ => null },
-                TrangThai = active.SelectedIndex switch { 1 => true, 2 => false, _ => null },
-                DaPhanCong = assigned.SelectedIndex switch { 1 => true, 2 => false, _ => null },
-                NhaKinhID = (greenhouse.SelectedItem as GardenChoice)?.Id,
-                PageNumber = pageNumber,
-                PageSize = PageSize
-            };
+            EmployeeQuery query = CreateQuery(pageNumber, PageSize);
             Result<EmployeePage> result = await service.GetEmployeePageAsync(query, cts.Token);
             if (released || version != loadVersion || cts.IsCancellationRequested) return;
             if (result.IsFailure) { pane.ShowError(result.Message); return; }
@@ -202,9 +321,17 @@ public partial class MembersView : UserControl
             { pageNumber = (int)((totalCount - 1) / PageSize + 1); await LoadAsync(preferId); return; }
             var rows = new List<DataRowItem>();
             foreach (EmployeeListItem item in page.Items)
-                rows.Add(new DataRowItem(new[] { "#" + item.NguoiDungID, item.HoTen, item.TenDangNhap, item.Email,
-                    item.SoDienThoai ?? "—", item.VaiTro.ToDisplayName(), item.TrangThai ? "Hoạt động" : "Đã khóa",
-                    item.VaiTro == RoleEnum.Admin ? "Theo quan hệ quản lý" : item.TenNhaKinh ?? "Chưa phân công" }, item));
+                rows.Add(new DataRowItem(isGlobalAdmin
+                    ? new[] { "#" + item.NguoiDungID, item.HoTen, item.TenDangNhap, item.Email,
+                        item.SoDienThoai ?? "—", item.VaiTro.ToDisplayName(), item.TrangThai ? "Hoạt động" : "Đã khóa",
+                        item.VaiTro == RoleEnum.Admin
+                            ? item.NhaKinhID is int greenhouseId
+                                ? item.TenNhaKinh ?? "Nhà kính #" + greenhouseId
+                                : "Tất cả nhà kính"
+                            : item.TenNhaKinh ?? "Chưa phân công" }
+                    : new[] { "#" + item.NguoiDungID, item.HoTen, item.TenDangNhap, item.Email,
+                        item.SoDienThoai ?? "—", item.TrangThai ? "Hoạt động" : "Đã khóa",
+                        item.TenNhaKinh ?? "Chưa phân công" }, item));
             pane.SetRows(rows, "Không có nhân viên phù hợp với bộ lọc.");
             pane.ClearSelection();
             if (keepId is int id) pane.SelectWhere(tag => tag is EmployeeListItem item && item.NguoiDungID == id);
@@ -223,7 +350,22 @@ public partial class MembersView : UserControl
         }
     }
 
-    private async void OnAdd(object? sender, EventArgs e) => await EditAsync(null);
+    private async void OnAdd(object? sender, EventArgs e)
+    {
+        if (!isGlobalAdmin)
+        {
+            if (Selected is not null || !CanAct(Permission.ManageGreenhouses)) return;
+            using var dialog = new TechnicianPickerDialog(service);
+            if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !released)
+            {
+                ShowNotice(dialog.ResultMessage, false);
+                await LoadAsync();
+            }
+            return;
+        }
+
+        await EditAsync(null);
+    }
     private async void OnEdit(object? sender, EventArgs e) { if (Selected is { } selected) await EditAsync(selected.NguoiDungID); }
     private async Task EditAsync(int? id)
     {
@@ -244,7 +386,16 @@ public partial class MembersView : UserControl
     }
     private void OnDetail(object? sender, EventArgs e)
     {
-        if (!CanAct(Permission.ManageMembers) || Selected is not { } employee) return;
+        if (Selected is { } employee) ShowDetail(employee);
+    }
+    private void OnGridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || pane.Grid.Rows[e.RowIndex].Tag is not EmployeeListItem employee) return;
+        ShowDetail(employee);
+    }
+    private void ShowDetail(EmployeeListItem employee)
+    {
+        if (!CanAct(Permission.ManageMembers)) return;
         acting = true;
         UpdateControls();
         try { using var dialog = new EmployeeDetailDialog(employee.NguoiDungID, service); dialog.ShowDialog(FindForm()); }
@@ -276,7 +427,9 @@ public partial class MembersView : UserControl
         if (!Confirm("Gỡ phân công của " + employee.HoTen + " khỏi " + employee.TenNhaKinh + "?")) return;
         await WriteAsync(employee, async () =>
         {
-            Result<AssignmentOutcome> result = await service.UnassignTechnicianAsync(house, employee.NguoiDungID);
+            Result<AssignmentOutcome> result = isGlobalAdmin
+                ? await service.UnassignTechnicianAsync(house, employee.NguoiDungID)
+                : await service.UnassignTechnicianFromManagedGreenhouseAsync(house, employee.NguoiDungID);
             return result.IsSuccess ? Result<int>.Success(employee.NguoiDungID, result.Message)
                 : Result<int>.Failure(result.ErrorKind, result.Message);
         });
@@ -335,6 +488,7 @@ public partial class MembersView : UserControl
     private async Task WriteAsync(EmployeeListItem employee, Func<Task<Result<int>>> write)
     {
         if (acting || loading || released) return;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang cập nhật hồ sơ nhân viên...");
         acting = true;
         UpdateControls();
         ShowNotice("Đang lưu...", false);
@@ -370,7 +524,10 @@ public partial class MembersView : UserControl
         bool manage = !acting && !loading && hasPage && AuthorizationService.HasPermission(Permission.ManageMembers);
         EmployeeListItem? selected = Selected;
         bool hasSelection = manage && selected is not null;
-        add.Enabled = manage && AuthorizationService.HasPermission(Permission.ManageAccounts);
+        detail.Visible = edit.Visible = toggleActive.Visible = true;
+        assignment.Visible = changeRole.Visible = delete.Visible = isGlobalAdmin;
+        unassign.Visible = true;
+        add.Enabled = manage && AuthorizationService.HasPermission(Permission.ManageAccounts) && selected is null;
         detail.Enabled = edit.Enabled = hasSelection;
         assignment.Enabled = hasSelection && selected is { VaiTro: RoleEnum.Technician, TrangThai: true };
         unassign.Enabled = hasSelection && selected is { VaiTro: RoleEnum.Technician, NhaKinhID: not null };
@@ -382,7 +539,20 @@ public partial class MembersView : UserControl
         previous.Enabled = manage && pageNumber > 1;
         next.Enabled = manage && (long)pageNumber * PageSize < totalCount;
         search.Enabled = !acting;
-        foreach (AppComboBox combo in new[] { role, active, assigned, greenhouse }) combo.Enabled = !acting && !loading;
+        foreach (AppComboBox combo in new[] { role, active, assigned, greenhouse })
+            combo.Enabled = isGlobalAdmin && !acting && !loading;
+        export.Enabled = isGlobalAdmin && manage;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F5 && !acting && !released)
+        {
+            _ = RefreshAsync();
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
     }
     private void ReleaseMembersResources()
     {
@@ -390,8 +560,12 @@ public partial class MembersView : UserControl
         released = true;
         loadVersion++;
         loadCts?.Cancel();
+        exportCts?.Cancel();
+        pane.Grid.SelectionChanged -= OnSelectionChanged;
+        pane.Grid.CellDoubleClick -= OnGridCellDoubleClick;
         searchTimer.Stop();
         searchTimer.Dispose();
+        exportToolTip.Dispose();
     }
     private sealed record GardenChoice(int? Id, string Name) { public override string ToString() => Name; }
 }

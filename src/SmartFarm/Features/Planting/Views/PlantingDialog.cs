@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using SmartFarm.Core.Common;
 using SmartFarm.Data.Repositories;
 using SmartFarm.Features.Planting.Models;
 
@@ -18,7 +19,6 @@ public class PlantingDialog : Form
     private DateTimePicker dtpEndDate = null!;
     private CheckBox chkHasEndDate = null!;
     private TextBox txtPrice = null!;
-    private TextBox txtUnit = null!;
     private ComboBox cboStatus = null!;
     private TextBox txtEndReason = null!;
     private Label lblError = null!;
@@ -36,6 +36,10 @@ public class PlantingDialog : Form
         }
         else
         {
+            cboStatus.Items.Clear();
+            cboStatus.Items.Add("Kế hoạch");
+            cboStatus.SelectedIndex = 0;
+            cboStatus.Enabled = false;
             UpdateEndDateControlState();
         }
     }
@@ -77,7 +81,12 @@ public class PlantingDialog : Form
         cboPlant = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         AddRow("Cây trồng (*):", cboPlant);
 
-        dtpStartDate = new DateTimePicker { Format = DateTimePickerFormat.Short };
+        dtpStartDate = new DateTimePicker
+        {
+            Format = DateTimePickerFormat.Short,
+            MinDate = DateTime.Today,
+            Value = DateTime.Today
+        };
         AddRow("Ngày bắt đầu (*):", dtpStartDate);
 
         cboStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -94,9 +103,6 @@ public class PlantingDialog : Form
 
         txtPrice = new TextBox();
         AddRow("Giá bán TB (VNĐ):", txtPrice);
-
-        txtUnit = new TextBox { Text = "kg" };
-        AddRow("Đơn vị sản lượng:", txtUnit);
 
         txtEndReason = new TextBox { Multiline = true, Height = 48 };
         AddRow("Lý do kết thúc:", txtEndReason, 48);
@@ -142,28 +148,28 @@ public class PlantingDialog : Form
     private void UpdateEndDateControlState()
     {
         string status = cboStatus.SelectedItem?.ToString()?.Trim() ?? "";
+        bool wasCompleted = _editingRecord != null &&
+                            MapStatus(_editingRecord.TrangThai).Equals("Đã hoàn thành", StringComparison.OrdinalIgnoreCase);
+
+        if (wasCompleted)
+        {
+            chkHasEndDate.Enabled = false;
+            dtpEndDate.Enabled = false;
+            txtEndReason.Enabled = true;
+            return;
+        }
 
         if (status.Equals("Đang diễn ra", StringComparison.OrdinalIgnoreCase) ||
-            status.Equals("Growing", StringComparison.OrdinalIgnoreCase))
+            status.Equals("Kế hoạch", StringComparison.OrdinalIgnoreCase))
         {
-            // Mùa vụ đang diễn ra: ck_season_growing yêu cầu Ngày kết thúc và Lý do phải là NULL
             chkHasEndDate.Checked = false;
             chkHasEndDate.Enabled = false;
             dtpEndDate.Enabled = false;
             txtEndReason.Text = string.Empty;
             txtEndReason.Enabled = false;
         }
-        else if (status.Equals("Đang nghỉ", StringComparison.OrdinalIgnoreCase) ||
-                 status.Equals("Resting", StringComparison.OrdinalIgnoreCase))
-        {
-            // Đang nghỉ: Người dùng tùy chọn chốt ngày hoặc không
-            chkHasEndDate.Enabled = true;
-            dtpEndDate.Enabled = chkHasEndDate.Checked;
-            txtEndReason.Enabled = true;
-        }
         else
         {
-            // Đã kết thúc (Ended): Bắt buộc phải có ngày chốt kết thúc
             chkHasEndDate.Enabled = true;
             chkHasEndDate.Checked = true;
             dtpEndDate.Enabled = true;
@@ -179,15 +185,15 @@ public class PlantingDialog : Form
             cboGarden.DisplayMember = "TenNhaKinh";
             cboGarden.ValueMember = "NhaKinhID";
             cboGarden.DataSource = dtGardens;
+            var scope = AuthorizationService.GetGreenhouseScope();
+            cboGarden.Enabled = scope.IsUnrestricted;
+            if (!scope.IsUnrestricted && scope.GreenhouseId.HasValue)
+                cboGarden.SelectedValue = scope.GreenhouseId.Value;
 
             var dtPlants = _repo.GetPlantsLookup();
             cboPlant.DisplayMember = "TenCay";
             cboPlant.ValueMember = "CayTrongID";
             cboPlant.DataSource = dtPlants;
-
-            cboStatus.Items.Clear();
-            cboStatus.Items.AddRange(new object[] { "Đang diễn ra", "Đang nghỉ", "Đã kết thúc" });
-            cboStatus.SelectedIndex = 0;
         }
         catch (Exception ex)
         {
@@ -195,16 +201,49 @@ public class PlantingDialog : Form
         }
     }
 
+    private static string MapStatus(string status)
+    {
+        return PlantingRecordRepository.MapStatusToDisplay(status);
+    }
+
     private void BindData(PlantingRecord rec)
     {
         cboGarden.SelectedValue = rec.NhaKinhID;
         cboPlant.SelectedValue = rec.CayTrongID;
-        dtpStartDate.Value = rec.NgayBatDau;
 
-        cboStatus.SelectedItem = PlantingRecordRepository.MapStatusToDisplay(rec.TrangThai);
-        if (cboStatus.SelectedIndex == -1)
+        string currentStatus = MapStatus(rec.TrangThai);
+        cboStatus.Items.Clear();
+        switch (currentStatus)
         {
-            cboStatus.SelectedIndex = 0;
+            case "Kế hoạch":
+                cboStatus.Items.AddRange(new object[] { "Kế hoạch", "Đang diễn ra" });
+                cboStatus.Enabled = true;
+                break;
+            case "Đang diễn ra":
+                cboStatus.Items.AddRange(new object[] { "Đang diễn ra", "Đã hoàn thành" });
+                cboStatus.Enabled = true;
+                break;
+            case "Đã hoàn thành":
+                cboStatus.Items.Add("Đã hoàn thành");
+                cboStatus.Enabled = false;
+                break;
+            default:
+                cboStatus.Items.Add(currentStatus);
+                cboStatus.Enabled = false;
+                break;
+        }
+        cboStatus.SelectedItem = currentStatus;
+
+        if (rec.NgayBatDau.Date < DateTime.Today)
+        {
+            dtpStartDate.MinDate = rec.NgayBatDau.Date;
+            dtpStartDate.Value = rec.NgayBatDau.Date;
+            dtpStartDate.Enabled = false;
+        }
+        else
+        {
+            dtpStartDate.MinDate = DateTime.Today;
+            dtpStartDate.Value = rec.NgayBatDau.Date;
         }
 
         if (rec.NgayKetThuc.HasValue)
@@ -218,8 +257,17 @@ public class PlantingDialog : Form
         }
 
         txtPrice.Text = rec.GiaBanTrungBinh?.ToString();
-        txtUnit.Text = rec.DonViSanLuong ?? "kg";
         txtEndReason.Text = rec.LyDoKetThuc;
+
+        if (currentStatus.Equals("Đã hoàn thành", StringComparison.OrdinalIgnoreCase))
+        {
+            cboGarden.Enabled = false;
+            cboPlant.Enabled = false;
+            dtpStartDate.Enabled = false;
+            txtPrice.Enabled = false;
+            chkHasEndDate.Enabled = false;
+            dtpEndDate.Enabled = false;
+        }
 
         UpdateEndDateControlState();
     }
@@ -243,28 +291,21 @@ public class PlantingDialog : Form
         }
 
         string status = cboStatus.SelectedItem?.ToString()?.Trim() ?? "";
-        bool isGrowing = status.Equals("Đang diễn ra", StringComparison.OrdinalIgnoreCase) ||
-                         status.Equals("Growing", StringComparison.OrdinalIgnoreCase);
-        bool isEnded = status.Equals("Đã kết thúc", StringComparison.OrdinalIgnoreCase) ||
-                       status.Equals("Ended", StringComparison.OrdinalIgnoreCase);
+        bool isOngoingOrPlan = status.Equals("Đang diễn ra", StringComparison.OrdinalIgnoreCase) ||
+                               status.Equals("Kế hoạch", StringComparison.OrdinalIgnoreCase);
+        bool isEnded = status.Equals("Đã hoàn thành", StringComparison.OrdinalIgnoreCase) ||
+                       status.Equals("Hủy bỏ", StringComparison.OrdinalIgnoreCase);
 
         DateTime? finalEndDate = null;
         string? finalReason = null;
 
-        if (isGrowing)
+        if (isOngoingOrPlan)
         {
             finalEndDate = null;
             finalReason = null;
         }
         else if (isEnded)
         {
-            if (!chkHasEndDate.Checked)
-            {
-                lblError.Text = "* Mùa vụ đã kết thúc bắt buộc phải chọn ngày kết thúc.";
-                chkHasEndDate.Focus();
-                return;
-            }
-
             if (dtpEndDate.Value.Date < dtpStartDate.Value.Date)
             {
                 lblError.Text = "* Ngày kết thúc không thể nhỏ hơn ngày bắt đầu.";
@@ -272,36 +313,17 @@ public class PlantingDialog : Form
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(txtEndReason.Text))
+            if (status.Equals("Đã hoàn thành", StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(txtEndReason.Text))
             {
-                lblError.Text = "* Mùa vụ đã kết thúc bắt buộc phải nhập Lý do kết thúc (ví dụ: Thu hoạch xong).";
+                lblError.Text = "* Mùa vụ đã hoàn thành bắt buộc phải nhập lý do kết thúc.";
                 txtEndReason.Focus();
                 return;
             }
 
             finalEndDate = dtpEndDate.Value.Date;
-            finalReason = txtEndReason.Text.Trim();
-        }
-        else // Trạng thái "Đang nghỉ" (Resting)
-        {
-            if (chkHasEndDate.Checked)
-            {
-                if (dtpEndDate.Value.Date < dtpStartDate.Value.Date)
-                {
-                    lblError.Text = "* Ngày kết thúc không thể nhỏ hơn ngày bắt đầu.";
-                    dtpEndDate.Focus();
-                    return;
-                }
-                finalEndDate = dtpEndDate.Value.Date;
-            }
-            else
-            {
-                finalEndDate = null;
-            }
-
             finalReason = string.IsNullOrWhiteSpace(txtEndReason.Text) ? null : txtEndReason.Text.Trim();
         }
-
         decimal? price = null;
         if (!string.IsNullOrWhiteSpace(txtPrice.Text))
         {
@@ -314,14 +336,6 @@ public class PlantingDialog : Form
             price = p;
         }
 
-        string dbStatus = status switch
-        {
-            "Đang diễn ra" => "Growing",
-            "Đang nghỉ" => "Resting",
-            "Đã kết thúc" => "Ended",
-            _ => status
-        };
-
         ResultRecord = new PlantingRecord
         {
             MuaVuID = _editingRecord?.MuaVuID ?? 0,
@@ -332,8 +346,7 @@ public class PlantingDialog : Form
             NgayBatDau = dtpStartDate.Value.Date,
             NgayKetThuc = finalEndDate,
             GiaBanTrungBinh = price,
-            TrangThai = dbStatus,
-            DonViSanLuong = string.IsNullOrWhiteSpace(txtUnit.Text) ? "kg" : txtUnit.Text.Trim(),
+            TrangThai = status,
             LyDoKetThuc = finalReason
         };
 

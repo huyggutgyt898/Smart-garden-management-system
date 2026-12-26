@@ -14,5 +14,4 @@ public class PlantingRecord
     public string? LyDoKetThuc { get; set; }
     public decimal? GiaBanTrungBinh { get; set; }
     public string TrangThai { get; set; } = string.Empty;
-    public string? DonViSanLuong { get; set; }
 }

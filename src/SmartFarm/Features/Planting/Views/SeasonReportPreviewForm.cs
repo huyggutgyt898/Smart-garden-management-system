@@ -101,8 +101,8 @@ public partial class SeasonReportPreviewForm : Form
         currentY += 30;
 
         // 2. Kích thước và tiêu đề cột bảng
-        string[] headers = { "STT", "Mã vụ", "Nhà kính", "Cây trồng", "Bắt đầu", "Kết thúc", "Đơn vị", "Giá bán TB", "Trạng thái" };
-        int[] colWidths = { 40, 50, 110, 110, 80, 80, 50, 95, 95 }; // Tổng = 710px
+        string[] headers = { "STT", "Mã vụ", "Nhà kính", "Cây trồng", "Bắt đầu", "Kết thúc", "Giá bán TB", "Trạng thái" };
+        int[] colWidths = { 40, 50, 120, 120, 80, 80, 105, 115 }; // Tổng = 710px
         int rowHeight = 26;
 
         // Vẽ Header
@@ -115,12 +115,12 @@ public partial class SeasonReportPreviewForm : Form
 
             var sf = new StringFormat
             {
-                Alignment = (i == 0 || i == 1 || i == 4 || i == 5 || i == 6) ? StringAlignment.Center :
-                            (i == 7 ? StringAlignment.Far : StringAlignment.Near),
+                Alignment =                 (i == 0 || i == 1 || i == 4 || i == 5) ? StringAlignment.Center :
+                            (i == 6 ? StringAlignment.Far : StringAlignment.Near),
                 LineAlignment = StringAlignment.Center
             };
 
-            int pad = (i == 7) ? -4 : 4;
+            int pad = (i == 6) ? -4 : 4;
             var textRect = new Rectangle(rect.X + pad, rect.Y, rect.Width - 8, rect.Height);
             g.DrawString(headers[i], fontHeader, brush, textRect, sf);
             curX += colWidths[i];
@@ -144,7 +144,6 @@ public partial class SeasonReportPreviewForm : Form
                 r.TenCay,
                 start,
                 end,
-                r.DonViSanLuong ?? "kg",
                 price,
                 status
             };
@@ -197,7 +196,7 @@ public partial class SeasonReportPreviewForm : Form
 
                 // Dùng dấu Tab '\t' làm dấu phân cách cột.
                 // Excel luôn tự nhận diện Tab để chia cột hoàn hảo mà không cần dòng sep=,
-                sb.AppendLine("STT\tMã mùa vụ\tNhà kính\tCây trồng\tNgày bắt đầu\tNgày kết thúc\tGiá bán TB (VNĐ)\tĐơn vị\tTrạng thái\tLý do kết thúc");
+                sb.AppendLine("STT\tMã mùa vụ\tNhà kính\tCây trồng\tNgày bắt đầu\tNgày kết thúc\tGiá bán TB (VNĐ)\tTrạng thái\tLý do kết thúc");
 
                 int idx = 1;
                 foreach (var item in _records)
@@ -208,7 +207,7 @@ public partial class SeasonReportPreviewForm : Form
                     string status = PlantingRecordRepository.MapStatusToDisplay(item.TrangThai);
                     string reason = (item.LyDoKetThuc ?? "").Replace("\t", " ").Replace("\r\n", " ");
 
-                    sb.AppendLine($"{idx}\t{item.MuaVuID}\t{item.TenNhaKinh}\t{item.TenCay}\t{start}\t{end}\t{price}\t{item.DonViSanLuong ?? "kg"}\t{status}\t{reason}");
+                    sb.AppendLine($"{idx}\t{item.MuaVuID}\t{item.TenNhaKinh}\t{item.TenCay}\t{start}\t{end}\t{price}\t{status}\t{reason}");
                     idx++;
                 }
 

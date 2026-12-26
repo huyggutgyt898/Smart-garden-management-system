@@ -96,7 +96,8 @@ public sealed class SensorDataRepository
     public async Task InsertReadingAsync(
         long sensorId,
         decimal value,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowAutoAlert = true)
     {
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -142,7 +143,7 @@ public sealed class SensorDataRepository
         bool outsideThreshold =
             (minimum is decimal lower && value < lower) ||
             (maximum is decimal upper && value > upper);
-        if (outsideThreshold)
+        if (outsideThreshold && allowAutoAlert && !SmartFarm.Features.IoT.Services.IoTService.IsInConnectAlertGracePeriod)
         {
             await using var alertExistsCommand = new NpgsqlCommand(
                 """
@@ -154,6 +155,7 @@ public sealed class SensorDataRepository
                           ca.trang_thai_xu_ly IS NULL
                           OR lower(btrim(ca.trang_thai_xu_ly)) NOT IN
                              ('da_xu_ly', 'đã xử lý', 'resolved', 'closed', 'hoan_thanh')
+                          OR ca.thoi_gian_tao >= NOW() - INTERVAL '5 minutes'
                       )
                 )
                 """,
@@ -166,15 +168,22 @@ public sealed class SensorDataRepository
 
             if (!hasUnresolvedAlert)
             {
+                var alertRepository = new AlertRepository();
+                (IReadOnlyList<string> severities, IReadOnlyList<string> statuses) =
+                    await alertRepository.GetAllowedChoicesAsync(cancellationToken).ConfigureAwait(false);
+                string severity = AlertRepository.EvaluateSeverity(value, minimum, maximum, severities);
+                string status = AlertRepository.PickDefaultStatus(statuses);
+
                 await using var alertCommand = new NpgsqlCommand(
                     """
                     INSERT INTO public.canh_bao
-                        (ma_canh_bao, ma_cam_bien, gia_tri_do_duoc, muc_do_nghiem_trong, thoi_gian_tao)
+                        (ma_canh_bao, ma_cam_bien, gia_tri_do_duoc, muc_do_nghiem_trong, trang_thai_xu_ly, thoi_gian_tao)
                     VALUES (
                         nextval(pg_get_serial_sequence('public.canh_bao', 'ma_canh_bao')::regclass),
                         @sensorId,
                         @value,
-                        'nghiem_trong',
+                        @severity,
+                        @status,
                         NOW()
                     )
                     """,
@@ -182,6 +191,8 @@ public sealed class SensorDataRepository
                     transaction);
                 alertCommand.Parameters.AddWithValue("sensorId", sensorId);
                 alertCommand.Parameters.AddWithValue("value", value);
+                alertCommand.Parameters.AddWithValue("severity", severity);
+                alertCommand.Parameters.AddWithValue("status", status);
                 await alertCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
         }

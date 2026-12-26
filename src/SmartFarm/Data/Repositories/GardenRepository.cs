@@ -20,10 +20,21 @@ public class GardenRepository
 {
     private const string GardenSelect = @"
         SELECT g.ma_nha_kinh::integer AS ""NhaKinhID"", g.ten_nha_kinh AS ""TenNhaKinh"", g.vi_tri AS ""ViTri"",
-               g.ma_quan_tri_vien::integer AS ""AdminID"",
-               m.ho_va_ten AS ""TenNguoiQuanLy"", assigned.""TenNhanVienDuocPhanCong""
+               COALESCE(assigned_admin.""AdminID"", g.ma_quan_tri_vien::integer) AS ""AdminID"",
+               COALESCE(assigned_admin.""TenNguoiQuanLy"", m.ho_va_ten) AS ""TenNguoiQuanLy"",
+               COALESCE(assigned_admin.""EmailNguoiQuanLy"", m.email) AS ""EmailNguoiQuanLy"",
+               COALESCE(assigned_admin.""SoDienThoaiNguoiQuanLy"", m.so_dien_thoai) AS ""SoDienThoaiNguoiQuanLy"",
+               assigned.""TenNhanVienDuocPhanCong""
         FROM public.nha_kinh AS g
         LEFT JOIN public.nguoi_dung AS m ON m.ma_nguoi_dung = g.ma_quan_tri_vien
+        LEFT JOIN LATERAL (
+            SELECT admin.ma_nguoi_dung::integer AS ""AdminID"", admin.ho_va_ten AS ""TenNguoiQuanLy"",
+                   admin.email AS ""EmailNguoiQuanLy"", admin.so_dien_thoai AS ""SoDienThoaiNguoiQuanLy""
+            FROM public.nguoi_dung AS admin
+            WHERE admin.ma_nha_kinh = g.ma_nha_kinh AND admin.vai_tro::text = 'admin'
+            ORDER BY (admin.ma_nguoi_dung = g.ma_quan_tri_vien) DESC, admin.ma_nguoi_dung
+            LIMIT 1
+        ) AS assigned_admin ON TRUE
         LEFT JOIN LATERAL (
             SELECT string_agg(employee.ho_va_ten, ', ' ORDER BY employee.ho_va_ten, employee.ma_nguoi_dung)
                 AS ""TenNhanVienDuocPhanCong""
@@ -35,7 +46,7 @@ public class GardenRepository
         int actingUserId, string? keyword = null, CancellationToken cancellationToken = default)
     {   
         const string sql = GardenSelect + @"
-            WHERE (@isAdmin OR g.ma_nha_kinh = @scopeGid)
+            WHERE (@canViewAll OR g.ma_nha_kinh = @scopeGid)
               AND (@keyword IS NULL OR g.ten_nha_kinh ILIKE @keyword OR g.vi_tri ILIKE @keyword)
             ORDER BY g.ten_nha_kinh, g.ma_nha_kinh;";
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -43,7 +54,7 @@ public class GardenRepository
         UserAssignmentInfo actor = await UserRepository.RequireAccessAsync(connection, transaction,
             actingUserId, Permission.ViewGreenhouses, null, cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection, transaction);
-        AddScopeParameters(command, actor);
+        AddDirectoryScopeParameters(command, actor);
         command.Parameters.Add(new NpgsqlParameter("keyword", NpgsqlDbType.Text)
         {
             Value = string.IsNullOrWhiteSpace(keyword)
@@ -63,13 +74,13 @@ public class GardenRepository
     {
         if (greenhouseId <= 0) throw new ArgumentOutOfRangeException(nameof(greenhouseId));
         const string sql = GardenSelect + @"
-            WHERE g.ma_nha_kinh = @id AND (@isAdmin OR g.ma_nha_kinh = @scopeGid);";
+            WHERE g.ma_nha_kinh = @id AND (@canViewAll OR g.ma_nha_kinh = @scopeGid);";
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         UserAssignmentInfo actor = await UserRepository.RequireAccessAsync(connection, transaction,
-            actingUserId, Permission.ViewGreenhouses, greenhouseId, cancellationToken).ConfigureAwait(false);
+            actingUserId, Permission.ViewGreenhouses, null, cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection, transaction);
-        AddScopeParameters(command, actor);
+        AddDirectoryScopeParameters(command, actor);
         command.Parameters.Add(new NpgsqlParameter("id", NpgsqlDbType.Integer) { Value = greenhouseId });
         GardenDto? item;
         await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -91,8 +102,10 @@ public class GardenRepository
             ORDER BY ho_va_ten, ma_nguoi_dung;";
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        await UserRepository.RequireAccessAsync(connection, transaction, actingUserId,
+        UserAssignmentInfo actor = await UserRepository.RequireAccessAsync(connection, transaction, actingUserId,
             Permission.ManageGreenhouses, null, cancellationToken).ConfigureAwait(false);
+        if (actor.VaiTro != RoleEnum.Admin || actor.NhaKinhID is not null)
+            throw new UnauthorizedAccessException("Chỉ Admin tổng mới được chọn người quản lý nhà kính.");
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         var items = new List<ManagerOption>();
         await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -120,8 +133,10 @@ public class GardenRepository
         ValidateInput(input);
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        await UserRepository.RequireAccessAsync(connection, transaction, actingUserId,
+        UserAssignmentInfo actor = await UserRepository.RequireAccessAsync(connection, transaction, actingUserId,
             Permission.ManageGreenhouses, null, cancellationToken).ConfigureAwait(false);
+        if (actor.VaiTro != RoleEnum.Admin || actor.NhaKinhID.HasValue)
+            throw new UnauthorizedAccessException("Chỉ Admin tổng mới được thêm nhà kính.");
         if (await NameExistsAsync(connection, transaction, input.TenNhaKinh, null, cancellationToken).ConfigureAwait(false))
             return new(GardenWriteStatus.DuplicateName);
         if (input.AdminID is int managerId &&
@@ -146,7 +161,7 @@ public class GardenRepository
         await using NpgsqlConnection connection = await DbConnection.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await UserRepository.RequireAccessAsync(connection, transaction, actingUserId,
-            Permission.ManageGreenhouses, null, cancellationToken).ConfigureAwait(false);
+            Permission.ManageGreenhouses, greenhouseId, cancellationToken).ConfigureAwait(false);
         // NULL AdminID trả DBNull; ExecuteScalar=null nghĩa là bản ghi không tồn tại.
         object? oldManager;
         await using (var lookup = new NpgsqlCommand(@"
@@ -183,13 +198,22 @@ public class GardenRepository
     /// <summary>
     /// Nhân viên có FK phân công về nhà kính, gồm cả tài khoản ngừng hoạt động.
     /// Người quản lý chỉ có NhaKinh.AdminID được đọc riêng bằng GardenDto.
-    /// Không SELECT mật khẩu, email, số điện thoại; hai trường liên hệ trong DTO luôn NULL.
+    /// Bảng liên quan của Admin không truy vấn email hoặc số điện thoại.
     /// </summary>
     public Task<IReadOnlyList<GardenStaffItem>> GetEmployeesAsync(
         int actingUserId, int greenhouseId, int pageNumber = 1, int pageSize = 50,
         CancellationToken cancellationToken = default) =>
         ReadRelatedPageAsync(actingUserId, greenhouseId, pageNumber, pageSize,
             BuildEmployeesSql, ReadStaffItem, cancellationToken);
+
+    /// <summary>
+    /// Chỉ KTV được đọc danh sách các KTV khác đang gắn với cùng nhà kính; email và điện thoại chỉ có trong kết quả này.
+    /// </summary>
+    public Task<IReadOnlyList<GardenStaffItem>> GetTechnicianColleaguesAsync(
+        int actingUserId, int greenhouseId, int pageNumber = 1, int pageSize = 50,
+        CancellationToken cancellationToken = default) =>
+        ReadRelatedPageAsync(actingUserId, greenhouseId, pageNumber, pageSize,
+            BuildTechnicianColleaguesSql, ReadTechnicianColleagueItem, cancellationToken, requireTechnician: true);
 
     public Task<IReadOnlyList<GardenSeasonItem>> GetSeasonsAsync(
         int actingUserId, int greenhouseId, int pageNumber = 1, int pageSize = 50,
@@ -221,7 +245,7 @@ public class GardenRepository
     private static async Task<IReadOnlyList<T>> ReadRelatedPageAsync<T>(
         int actingUserId, int greenhouseId, int pageNumber, int pageSize,
         Func<RelatedSchema, string> buildSql, Func<NpgsqlDataReader, T> map,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requireTechnician = false)
     {
         if (actingUserId <= 0) throw new ArgumentOutOfRangeException(nameof(actingUserId));
         if (greenhouseId <= 0) throw new ArgumentOutOfRangeException(nameof(greenhouseId));
@@ -234,6 +258,8 @@ public class GardenRepository
             System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         UserAssignmentInfo actor = await UserRepository.RequireAccessAsync(connection, transaction,
             actingUserId, Permission.ViewGreenhouses, greenhouseId, cancellationToken).ConfigureAwait(false);
+        if (requireTechnician && actor.VaiTro != RoleEnum.Technician)
+            throw new UnauthorizedAccessException("Chỉ kỹ thuật viên được xem danh sách đồng nghiệp.");
         RelatedSchema schema = await ReadRelatedSchemaAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
         schema.RequireColumns("nha_kinh", "ma_nha_kinh");
         // Xây truy vấn sau khi xác minh schema. Bảng/cột/FK thiếu luôn là lỗi, kể cả chưa có dữ liệu.
@@ -249,6 +275,8 @@ public class GardenRepository
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         AddScopeParameters(command, actor);
         command.Parameters.Add(new NpgsqlParameter("greenhouseId", NpgsqlDbType.Integer) { Value = greenhouseId });
+        if (requireTechnician)
+            command.Parameters.Add(new NpgsqlParameter("actingUserId", NpgsqlDbType.Integer) { Value = actingUserId });
         command.Parameters.Add(new NpgsqlParameter("limit", NpgsqlDbType.Integer) { Value = pageSize });
         command.Parameters.Add(new NpgsqlParameter("offset", NpgsqlDbType.Bigint) { Value = offset });
         var items = new List<T>();
@@ -270,6 +298,23 @@ public class GardenRepository
                    u.vai_tro::text AS ""VaiTro"", (u.trang_thai = 'hoat_dong') AS ""TrangThai""
             FROM public.nguoi_dung AS u
             WHERE u.{QuoteRelatedIdentifier(house.FromColumn)} = @greenhouseId
+              AND (@isAdmin OR @greenhouseId = @scopeGid)
+            ORDER BY u.ho_va_ten, u.ma_nguoi_dung
+            LIMIT @limit OFFSET @offset;";
+    }
+
+    private static string BuildTechnicianColleaguesSql(RelatedSchema schema)
+    {
+        schema.RequireColumns("nguoi_dung", "ma_nguoi_dung", "ho_va_ten", "email", "so_dien_thoai", "vai_tro", "trang_thai");
+        RelatedForeignKey house = schema.RequireReference("nguoi_dung", "nha_kinh", "ma_nha_kinh");
+        return $@"
+            SELECT u.ma_nguoi_dung::integer AS ""NguoiDungID"", u.ho_va_ten AS ""HoTen"",
+                   u.email AS ""Email"", u.so_dien_thoai AS ""SoDienThoai"",
+                   u.vai_tro::text AS ""VaiTro"", (u.trang_thai = 'hoat_dong') AS ""TrangThai""
+            FROM public.nguoi_dung AS u
+            WHERE u.{QuoteRelatedIdentifier(house.FromColumn)} = @greenhouseId
+              AND u.ma_nguoi_dung <> @actingUserId
+              AND LOWER(u.vai_tro::text) = 'ktv'
               AND (@isAdmin OR @greenhouseId = @scopeGid)
             ORDER BY u.ho_va_ten, u.ma_nguoi_dung
             LIMIT @limit OFFSET @offset;";
@@ -460,6 +505,17 @@ public class GardenRepository
         };
     }
 
+    private static GardenStaffItem ReadTechnicianColleagueItem(NpgsqlDataReader reader)
+    {
+        GardenStaffItem item = ReadStaffItem(reader);
+        int phoneOrdinal = reader.GetOrdinal("SoDienThoai");
+        return item with
+        {
+            Email = ReadRelatedRequired<string>(reader, "Email"),
+            SoDienThoai = reader.IsDBNull(phoneOrdinal) ? null : ReadRelatedRequired<string>(reader, "SoDienThoai")
+        };
+    }
+
     private static GardenSeasonItem ReadSeasonItem(NpgsqlDataReader reader) => new()
     {
         MuaVuID = ReadRelatedRequired<int>(reader, "MuaVuID"),
@@ -550,9 +606,25 @@ public class GardenRepository
             && role == RoleEnum.Admin;
     }
 
+    private static void AddDirectoryScopeParameters(NpgsqlCommand command, UserAssignmentInfo actor)
+    {
+        command.Parameters.Add(new NpgsqlParameter("canViewAll", NpgsqlDbType.Boolean)
+        {
+            Value = actor.VaiTro == RoleEnum.Admin
+                && (actor.NhaKinhID is null || actor.NhaKinhID > 0)
+        });
+        command.Parameters.Add(new NpgsqlParameter("scopeGid", NpgsqlDbType.Integer)
+        {
+            Value = (object?)actor.NhaKinhID ?? DBNull.Value
+        });
+    }
+
     private static void AddScopeParameters(NpgsqlCommand command, UserAssignmentInfo actor)
     {
-        command.Parameters.Add(new NpgsqlParameter("isAdmin", NpgsqlDbType.Boolean) { Value = actor.VaiTro == RoleEnum.Admin });
+        command.Parameters.Add(new NpgsqlParameter("isAdmin", NpgsqlDbType.Boolean)
+        {
+            Value = actor.VaiTro == RoleEnum.Admin && actor.NhaKinhID is null
+        });
         command.Parameters.Add(new NpgsqlParameter("scopeGid", NpgsqlDbType.Integer) { Value = (object?)actor.NhaKinhID ?? DBNull.Value });
     }
 
@@ -568,6 +640,8 @@ public class GardenRepository
         int locationOrdinal = reader.GetOrdinal("ViTri");
         int managerOrdinal = reader.GetOrdinal("AdminID");
         int managerNameOrdinal = reader.GetOrdinal("TenNguoiQuanLy");
+        int managerEmailOrdinal = reader.GetOrdinal("EmailNguoiQuanLy");
+        int managerPhoneOrdinal = reader.GetOrdinal("SoDienThoaiNguoiQuanLy");
         int assignedStaffOrdinal = reader.GetOrdinal("TenNhanVienDuocPhanCong");
         return new GardenDto
         {
@@ -576,6 +650,8 @@ public class GardenRepository
             ViTri = reader.IsDBNull(locationOrdinal) ? null : reader.GetString(locationOrdinal),
             AdminID = reader.IsDBNull(managerOrdinal) ? null : reader.GetInt32(managerOrdinal),
             TenNguoiQuanLy = reader.IsDBNull(managerNameOrdinal) ? null : reader.GetString(managerNameOrdinal),
+            EmailNguoiQuanLy = reader.IsDBNull(managerEmailOrdinal) ? null : reader.GetString(managerEmailOrdinal),
+            SoDienThoaiNguoiQuanLy = reader.IsDBNull(managerPhoneOrdinal) ? null : reader.GetString(managerPhoneOrdinal),
             TenNhanVienDuocPhanCong = reader.IsDBNull(assignedStaffOrdinal) ? null : reader.GetString(assignedStaffOrdinal)
         };
     }

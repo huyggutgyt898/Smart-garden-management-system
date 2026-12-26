@@ -116,7 +116,7 @@ public class EmployeeEditDialog : Form
 		this.service = service ?? throw new ArgumentNullException(nameof(service));
 		this.employeeId = employeeId;
 
-		string title = IsEditMode ? "Cập nhật kỹ thụât viên" : "Thêm kỹ thuật viên";
+		string title = IsEditMode ? "Cập nhật kỹ thuật viên" : "Thêm kỹ thuật viên";
 		Text = title;
 		lblTitle.Text = title;
 		Icon = UiAssets.CreateAppIcon();
@@ -327,9 +327,10 @@ public class EmployeeEditDialog : Form
 	{
 		if (detail.VaiTro == RoleEnum.Admin)
 		{
-			return detail.NhaKinhQuanLy.Count == 0
-				? "Chưa quản lý nhà kính nào"
-				: "Quản lý: " + string.Join(", ", detail.NhaKinhQuanLy.Select(garden => garden.TenNhaKinh));
+			if (detail.NhaKinhID is not int greenhouseId) return "Tất cả nhà kính";
+			return string.IsNullOrWhiteSpace(detail.TenNhaKinh)
+				? "Nhà kính #" + greenhouseId
+				: detail.TenNhaKinh;
 		}
 		if (detail.PhanCongNhaKinh is null) return "Chưa được phân công";
 		return string.IsNullOrWhiteSpace(detail.PhanCongNhaKinh.TenNhaKinh)

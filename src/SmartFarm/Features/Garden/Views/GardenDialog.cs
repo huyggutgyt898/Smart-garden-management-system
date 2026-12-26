@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
+using SmartFarm.Core.Enums;
 using SmartFarm.Features.Garden.Models;
 using SmartFarm.Features.Garden.Services;
 using SmartFarm.UI.Controls;
@@ -39,6 +40,7 @@ public class GardenDialog : Form
 
     private readonly GardenService service;
     private readonly int? greenhouseId;
+    private readonly bool isScopedAdmin;
 
     private readonly Label lblTitle = new()
     {
@@ -92,8 +94,14 @@ public class GardenDialog : Form
         // Lớp bảo vệ thứ nhất: Kỹ thuật viên không thể mở hộp thoại này dù gọi từ đường khác.
         FeaturePage.Demand(Permission.ManageGreenhouses);
         if (greenhouseId is <= 0) throw new ArgumentOutOfRangeException(nameof(greenhouseId));
+        if (greenhouseId.HasValue && !AuthorizationService.CanAccessGreenhouse(greenhouseId.Value))
+            throw new UnauthorizedAccessException("Nhà kính nằm ngoài phạm vi được giao của bạn.");
+        if (greenhouseId is null
+            && AppSession.CurrentUser is { VaiTro: RoleEnum.Admin, NhaKinhID: not null })
+            throw new UnauthorizedAccessException("Chỉ Admin tổng mới được thêm nhà kính.");
         this.service = service ?? throw new ArgumentNullException(nameof(service));
         this.greenhouseId = greenhouseId;
+        isScopedAdmin = AppSession.CurrentUser is { VaiTro: RoleEnum.Admin, NhaKinhID: not null };
 
         string title = IsEditMode ? "Cập nhật nhà kính" : "Thêm nhà kính";
         Text = title;
@@ -133,7 +141,8 @@ public class GardenDialog : Form
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AddField(fields, 0, "Tên nhà kính *", txtName, lblNameError);
         AddField(fields, 1, "Vị trí", txtLocation, lblLocationError);
-        AddField(fields, 2, "Người quản lý", cboManager, lblManagerError);
+        AddField(fields, 2, isScopedAdmin ? "Người quản lý (chỉ xem)" : "Người quản lý",
+            cboManager, lblManagerError);
 
         FlowLayoutPanel actions = ViewLayout.Actions(btnSave, btnCancel, btnRetry);
 
@@ -195,7 +204,9 @@ public class GardenDialog : Form
         loadCts = cts;
         try
         {
-            Task<Result<IReadOnlyList<ManagerOption>>> managersTask = service.GetManagerOptionsAsync(cts.Token);
+            Task<Result<IReadOnlyList<ManagerOption>>> managersTask = isScopedAdmin
+                ? Task.FromResult(Result<IReadOnlyList<ManagerOption>>.Success(Array.Empty<ManagerOption>()))
+                : service.GetManagerOptionsAsync(cts.Token);
             Task<Result<GardenDto>>? gardenTask = greenhouseId is int id
                 ? service.GetGardenAsync(id, cts.Token)
                 : null;
@@ -218,7 +229,25 @@ public class GardenDialog : Form
             }
 
             GardenDto? current = garden?.Data;
-            PopulateManagers(managers.Data ?? Array.Empty<ManagerOption>(), current);
+            var actor = AppSession.CurrentUser;
+            if (isScopedAdmin && actor is { VaiTro: RoleEnum.Admin, NhaKinhID: not null })
+            {
+                var ownManager = new ManagerOption
+                {
+                    NguoiDungID = actor.NguoiDungID,
+                    HoTen = actor.HoTen,
+                    VaiTro = actor.VaiTro,
+                    TrangThai = actor.TrangThai
+                };
+                GardenDto? ownGarden = current is null
+                    ? null
+                    : current with { AdminID = actor.NguoiDungID, TenNguoiQuanLy = actor.HoTen };
+                PopulateManagers(new[] { ownManager }, ownGarden);
+            }
+            else
+            {
+                PopulateManagers(managers.Data ?? Array.Empty<ManagerOption>(), current);
+            }
             if (current is not null)
             {
                 txtName.Text = current.TenNhaKinh;
@@ -413,7 +442,7 @@ public class GardenDialog : Form
         bool editable = canEdit && !isBusy;
         txtName.Enabled = editable;
         txtLocation.Enabled = editable;
-        cboManager.Enabled = editable;
+        cboManager.Enabled = editable && !isScopedAdmin;
         btnSave.Enabled = editable && AuthorizationService.HasPermission(Permission.ManageGreenhouses);
         btnCancel.Enabled = !isSaving;
         btnRetry.Visible = loadFailed;

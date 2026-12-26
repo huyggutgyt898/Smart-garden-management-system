@@ -25,6 +25,7 @@ namespace SmartFarm.Features.IoT.Views;
 public partial class IoTDashboardForm : Form
 {
     private readonly IoTService? ioTService;
+    private bool resourcesCleanedUp;
     private readonly CancellationTokenSource lifetimeCancellation = new();
     private readonly Dictionary<string, bool> persistedDeviceStates = new();
     private readonly NumericUpDown nudMaximumThreshold = new();
@@ -34,6 +35,7 @@ public partial class IoTDashboardForm : Form
     private readonly Label lblThresholdStatus = new();
     private readonly Button btnUpdateThresholds = new();
     private readonly Button btnMuteBuzzer = new();
+    private readonly Button btnReconnectArduino = new();
     private readonly Button btnCameraToggle = new();
     private readonly TextBox txtPhoneCameraUrl = new();
     private readonly System.Windows.Forms.Timer arduinoConnectionTimer = new() { Interval = 2000 };
@@ -44,15 +46,20 @@ public partial class IoTDashboardForm : Form
     private CancellationTokenSource? cameraCancellation;
     private volatile bool cameraStopping;
     private volatile bool cameraEnabled;
+    private volatile bool cameraConnecting;
     private bool canControlDevices;
     private bool canConfigureThresholds;
     private bool applyingDeviceState;
+    private bool initialDataLoadStarted;
+    private bool pageActive;
     private bool growLightSupported;
     private bool boardAlarmActive;
     private bool alarmActive;
     private bool buzzerMuted;
     private bool? lastThresholdAlarmSent;
     private bool arduinoConnected;
+    private int connectionProbeRunning;
+    private DateTime lastAlertNotifyUtc = DateTime.MinValue;
 
     public IoTDashboardForm()
     {
@@ -85,28 +92,29 @@ public partial class IoTDashboardForm : Form
         ioTService.ReadingReceived += OnReadingReceived;
         ioTService.ConnectionChanged += (_, connected) =>
         {
-            if (IsHandleCreated)
-                BeginInvoke(() => SetConnectionNotice(
-                    connected,
-                    connected ? "Đã kết nối lại Arduino." : ioTService.ConnectionError));
+            if (IsHandleCreated && pageActive)
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && pageActive)
+                        SetConnectionNotice(
+                            connected,
+                            connected ? "Đã kết nối lại Arduino." : ioTService.ConnectionError);
+                });
         };
         ioTService.CommunicationError += (_, message) =>
         {
-            if (IsHandleCreated)
-                BeginInvoke(() => SetStatusNotice(message, false));
+            if (IsHandleCreated && pageActive)
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && pageActive)
+                        SetStatusNotice(message, false);
+                });
         };
-        FormClosing += (_, _) =>
-        {
-            cameraStopping = true;
-            cameraEnabled = false;
-            cameraCancellation?.Cancel();
-            lifetimeCancellation.Cancel();
-            arduinoConnectionTimer.Stop();
-            thresholdSuccessTimer.Stop();
-            ioTService.Dispose();
-        };
+        FormClosing += (_, _) => CleanupResources();
+        Disposed += (_, _) => CleanupResources();
         FormClosed += (_, _) =>
         {
+            CleanupResources();
             Image? cameraImage = picCamera.Image;
             picCamera.Image = null;
             cameraImage?.Dispose();
@@ -118,19 +126,108 @@ public partial class IoTDashboardForm : Form
         };
 
         SetConnectionNotice(ioTService.IsConnected, ioTService.ConnectionError);
-        arduinoConnectionTimer.Tick += (_, _) =>
-        {
-            if (IsDisposed)
-                return;
+        arduinoConnectionTimer.Tick += async (_, _) => await ProbeArduinoConnectionAsync();
+    }
 
-            bool connected = ioTService.ProbeConnection();
-            if (connected != arduinoConnected)
+    private void CleanupResources()
+    {
+        if (resourcesCleanedUp) return;
+        resourcesCleanedUp = true;
+
+        cameraStopping = true;
+        cameraEnabled = false;
+        pageActive = false;
+        cameraCancellation?.Cancel();
+        lifetimeCancellation.Cancel();
+        arduinoConnectionTimer.Stop();
+        thresholdSuccessTimer.Stop();
+        ioTService?.Dispose();
+    }
+
+    public void SetPageActive(bool active)
+    {
+        if (IsDisposed || pageActive == active) return;
+        pageActive = active;
+        if (!active)
+        {
+            arduinoConnectionTimer.Stop();
+            if (cameraEnabled)
+                _ = ToggleCameraAsync(showBusy: false);
+            return;
+        }
+
+        SetConnectionNotice(ioTService?.IsConnected == true, ioTService?.ConnectionError);
+        arduinoConnectionTimer.Start();
+        _ = ProbeArduinoConnectionAsync();
+        if (!initialDataLoadStarted)
+        {
+            initialDataLoadStarted = true;
+            _ = LoadSupabaseAsync();
+        }
+    }
+
+    private async Task ReconnectArduinoAsync()
+    {
+        if (IsDisposed || ioTService is null || !btnReconnectArduino.Enabled)
+            return;
+
+        btnReconnectArduino.Enabled = false;
+        btnReconnectArduino.Text = "Đang kết nối...";
+        SetStatusNotice("Đang thử kết nối lại Arduino...", false);
+        try
+        {
+            bool connected = await Task.Run(ioTService.Reconnect).ConfigureAwait(true);
+            if (IsDisposed) return;
+
+            if (connected)
+            {
+                SetConnectionNotice(true, "Đã kết nối lại Arduino · Dữ liệu đang được đồng bộ Supabase.");
+                await LoadSupabaseAsync().ConfigureAwait(true);
+            }
+            else
+            {
+                SetConnectionNotice(false, ioTService.ConnectionError ?? "Không tìm thấy cổng COM Arduino.");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                SetConnectionNotice(false, "Không thể kết nối lại Arduino: " + ex.Message);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                btnReconnectArduino.Text = "Kết nối lại Arduino";
+                btnReconnectArduino.Enabled = true;
+            }
+        }
+    }
+
+    private async Task ProbeArduinoConnectionAsync()
+    {
+        if (!pageActive || IsDisposed || ioTService is null
+            || Interlocked.CompareExchange(ref connectionProbeRunning, 1, 0) != 0)
+            return;
+
+        IoTService service = ioTService;
+        try
+        {
+            bool connected = await Task.Run(service.ProbeConnection).ConfigureAwait(true);
+            if (!IsDisposed && pageActive && connected != arduinoConnected)
                 SetConnectionNotice(
                     connected,
-                    connected ? "Đã kết nối lại Arduino." : ioTService.ConnectionError);
-        };
-        arduinoConnectionTimer.Start();
-        _ = LoadSupabaseAsync();
+                    connected ? "Đã kết nối lại Arduino." : service.ConnectionError);
+        }
+        catch (Exception exception)
+        {
+            if (!IsDisposed && pageActive)
+                SetConnectionNotice(false, "Không thể kiểm tra kết nối Arduino: " + exception.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref connectionProbeRunning, 0);
+        }
     }
 
     private void StartCameraPreview()
@@ -141,6 +238,7 @@ public partial class IoTDashboardForm : Form
         var previewCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCancellation.Token);
         cameraCancellation = previewCancellation;
         cameraEnabled = true;
+        cameraConnecting = true;
         UpdateCameraToggleButton(true);
         string phoneCameraUrl = txtPhoneCameraUrl.Text.Trim();
         if (!string.IsNullOrWhiteSpace(phoneCameraUrl))
@@ -149,10 +247,19 @@ public partial class IoTDashboardForm : Form
                 (phoneUri.Scheme != Uri.UriSchemeHttp && phoneUri.Scheme != Uri.UriSchemeHttps))
             {
                 cameraEnabled = false;
+                cameraConnecting = false;
                 UpdateCameraToggleButton(false);
                 SetCameraStatus("Đường dẫn camera không hợp lệ. Vui lòng nhập địa chỉ http:// hoặc https://.", true);
                 return;
             }
+            Environment.SetEnvironmentVariable(
+                "SMARTFARM_PHONE_CAMERA_URL",
+                phoneCameraUrl,
+                EnvironmentVariableTarget.Process);
+            Environment.SetEnvironmentVariable(
+                "SMARTFARM_PHONE_CAMERA_URL",
+                phoneCameraUrl,
+                EnvironmentVariableTarget.User);
             SetCameraStatus("Đang kết nối camera điện thoại...", false);
             cameraPreviewTask = Task.Run(() =>
                 CapturePhoneCameraPreview(phoneCameraUrl, previewCancellation.Token));
@@ -164,7 +271,7 @@ public partial class IoTDashboardForm : Form
         }
     }
 
-    private async Task ToggleCameraAsync()
+    private async Task ToggleCameraAsync(bool showBusy = true)
     {
         if (cameraStopping)
             return;
@@ -175,6 +282,9 @@ public partial class IoTDashboardForm : Form
             return;
         }
 
+        using BusyOperation? busy = showBusy
+            ? AppBusyIndicator.Begin("Đang dừng camera...")
+            : null;
         cameraEnabled = false;
         btnCameraToggle.Enabled = false;
         btnCameraToggle.Text = "Đang tắt...";
@@ -206,9 +316,18 @@ public partial class IoTDashboardForm : Form
 
     private void UpdateCameraToggleButton(bool enabled)
     {
-        btnCameraToggle.Enabled = true;
-        btnCameraToggle.Text = enabled ? "Tắt camera" : "Bật camera";
-        btnCameraToggle.AccessibleName = enabled ? "Tắt camera" : "Bật camera";
+        bool urlBlank = string.IsNullOrWhiteSpace(txtPhoneCameraUrl.Text);
+        if (cameraConnecting)
+        {
+            btnCameraToggle.Enabled = false;
+            btnCameraToggle.Text = "Đang kết nối...";
+        }
+        else
+        {
+            btnCameraToggle.Enabled = enabled || urlBlank || IsValidPhoneCameraUrl(txtPhoneCameraUrl.Text);
+            btnCameraToggle.Text = enabled ? "Ngắt kết nối" : "Kết nối";
+        }
+        btnCameraToggle.AccessibleName = enabled ? "Ngắt kết nối camera" : "Kết nối camera";
         btnCameraToggle.BackColor = enabled
             ? Color.FromArgb(245, 247, 247)
             : Color.FromArgb(22, 159, 86);
@@ -217,59 +336,122 @@ public partial class IoTDashboardForm : Form
             : Color.White;
     }
 
-    private async void CapturePhoneCameraPreview(string url, CancellationToken cancellationToken)
+    private async Task CapturePhoneCameraPreview(string url, CancellationToken cancellationToken)
     {
-        try
+        using var httpClient = new HttpClient
         {
-            using var httpClient = new HttpClient
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan
+        };
+        string[] candidates = BuildPhoneCameraCandidates(url);
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            bool connected = false;
+            foreach (string candidate in candidates)
             {
-                Timeout = TimeSpan.FromSeconds(10)
-            };
-            using HttpResponseMessage response = await httpClient.GetAsync(
-                url,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                    return;
 
-            SetCameraStatus("Đã kết nối camera điện thoại, đang chờ hình ảnh...", false);
-            using var jpegBuffer = new MemoryStream();
-            var buffer = new byte[8192];
-            bool receivedFrame = false;
-
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                if (read == 0) break;
-
-                jpegBuffer.Write(buffer, 0, read);
-                while (TryExtractJpeg(jpegBuffer, out byte[] jpeg))
+                try
                 {
-                    try
+                    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    connectCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    using HttpResponseMessage response = await httpClient.GetAsync(
+                        candidate,
+                        HttpCompletionOption.ResponseHeadersRead,
+                        connectCts.Token).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+
+                    connected = true;
+                    SetCameraStatus("Đã kết nối camera IP, đang chờ hình ảnh...", false);
+                    using var jpegBuffer = new MemoryStream();
+                    var buffer = new byte[8192];
+                    bool receivedFrame = false;
+
+                    while (!cancellationToken.IsCancellationRequested)
                     {
-                        using var imageStream = new MemoryStream(jpeg, false);
-                        using var bitmap = new Bitmap(imageStream);
-                        Bitmap copy = new(bitmap);
-                        if (!receivedFrame)
+                        int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                        if (read == 0)
+                            break;
+
+                        jpegBuffer.Write(buffer, 0, read);
+                        if (jpegBuffer.Length > 4 * 1024 * 1024)
                         {
-                            SetCameraStatus("Đang hiển thị trực tiếp từ camera điện thoại.", false);
-                            receivedFrame = true;
+                            jpegBuffer.SetLength(0);
+                            continue;
                         }
-                        PublishCameraFrame(copy);
-                    }
-                    catch (ArgumentException)
-                    {
+
+                        while (TryExtractJpeg(jpegBuffer, out byte[] jpeg))
+                        {
+                            try
+                            {
+                                using var imageStream = new MemoryStream(jpeg, false);
+                                using var bitmap = new Bitmap(imageStream);
+                                Bitmap copy = new(bitmap);
+                                if (!receivedFrame)
+                                {
+                                    SetCameraStatus("Đang hiển thị trực tiếp từ camera IP.", false);
+                                    receivedFrame = true;
+                                }
+                                PublishCameraFrame(copy);
+                            }
+                            catch (ArgumentException)
+                            {
+                            }
+                        }
                     }
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    // Thử endpoint khác hoặc kết nối lại tự động bên dưới.
+                }
+
+                if (cancellationToken.IsCancellationRequested)
+                    return;
+            }
+
+            SetCameraStatus(
+                connected ? "Camera IP đã ngắt kết nối. Đang thử kết nối lại..." : "Không thể kết nối camera IP. Đang thử lại...",
+                true);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
             }
         }
-        catch (OperationCanceledException)
+    }
+
+    private static string[] BuildPhoneCameraCandidates(string configuredUrl)
+    {
+        if (!Uri.TryCreate(configuredUrl.Trim(), UriKind.Absolute, out Uri? uri))
+            return Array.Empty<string>();
+
+        var candidates = new List<string> { uri.AbsoluteUri };
+        string path = uri.AbsolutePath.TrimEnd('/');
+        bool rootUrl = string.IsNullOrWhiteSpace(path);
+
+        if (rootUrl)
         {
+            candidates.Add(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/mjpegfeed").AbsoluteUri);
+            candidates.Add(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/video").AbsoluteUri);
+            candidates.Add(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/cam/1/mpeg4").AbsoluteUri);
         }
-        catch (Exception exception)
+        else if (path.Equals("/video", StringComparison.OrdinalIgnoreCase) ||
+                 path.Equals("/mjpegfeed", StringComparison.OrdinalIgnoreCase))
         {
-            SetCameraStatus($"Không thể kết nối camera điện thoại: {exception.Message}", true);
+            candidates.Add(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/mjpegfeed").AbsoluteUri);
+            candidates.Add(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/video").AbsoluteUri);
         }
+
+        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static bool TryExtractJpeg(MemoryStream buffer, out byte[] jpeg)
@@ -324,16 +506,16 @@ public partial class IoTDashboardForm : Form
     {
         try
         {
-            using var capture = new VideoCapture(0, VideoCaptureAPIs.DSHOW);
-            if (!capture.IsOpened())
+            using VideoCapture? capture = OpenPreferredComputerCamera(out string cameraName);
+            if (capture is null || !capture.IsOpened())
             {
-                SetCameraStatus("Không tìm thấy camera hoặc camera đang được ứng dụng khác sử dụng.", true);
+                SetCameraStatus("Không tìm thấy camera Iriun/Windows hoặc camera đang được ứng dụng khác sử dụng.", true);
                 return;
             }
 
             capture.Set(VideoCaptureProperties.FrameWidth, 640);
             capture.Set(VideoCaptureProperties.FrameHeight, 360);
-            SetCameraStatus("Đã kết nối camera, đang chờ hình ảnh...", false);
+            SetCameraStatus($"Đã kết nối {cameraName}, đang chờ hình ảnh...", false);
 
             using var frame = new Mat();
             bool receivedFrame = false;
@@ -347,7 +529,7 @@ public partial class IoTDashboardForm : Form
 
                 if (!receivedFrame)
                 {
-                    SetCameraStatus("Đang hiển thị trực tiếp từ camera máy tính.", false);
+                    SetCameraStatus($"Đang hiển thị trực tiếp từ {cameraName}.", false);
                     receivedFrame = true;
                 }
 
@@ -359,6 +541,42 @@ public partial class IoTDashboardForm : Form
         {
             SetCameraStatus($"Không thể mở camera: {exception.Message}", true);
         }
+    }
+
+    private static VideoCapture? OpenPreferredComputerCamera(out string cameraName)
+    {
+        string[] iriunNames =
+        {
+            "Iriun Webcam",
+            "Iriun 4K Webcam",
+            "Iriun Webcam FHD",
+            "Iriun Webcam HD"
+        };
+
+        foreach (string name in iriunNames)
+        {
+            var namedCapture = new VideoCapture(name, VideoCaptureAPIs.DSHOW);
+            if (namedCapture.IsOpened())
+            {
+                cameraName = name;
+                return namedCapture;
+            }
+            namedCapture.Dispose();
+        }
+
+        for (int index = 0; index < 10; index++)
+        {
+            var indexedCapture = new VideoCapture(index, VideoCaptureAPIs.DSHOW);
+            if (indexedCapture.IsOpened())
+            {
+                cameraName = $"Camera {index}";
+                return indexedCapture;
+            }
+            indexedCapture.Dispose();
+        }
+
+        cameraName = "Camera";
+        return null;
     }
 
     private void SetCameraStatus(string message, bool isError)
@@ -377,6 +595,15 @@ public partial class IoTDashboardForm : Form
                 lblCameraSubtitle.ForeColor = isError
                     ? Color.FromArgb(180, 45, 54)
                     : Color.FromArgb(102, 116, 102);
+
+                if (message.StartsWith("Đang hiển thị", StringComparison.Ordinal) ||
+                    message.StartsWith("Không thể", StringComparison.Ordinal) ||
+                    message.StartsWith("Không tìm thấy", StringComparison.Ordinal) ||
+                    message.StartsWith("Camera IP đã ngắt", StringComparison.Ordinal))
+                {
+                    cameraConnecting = false;
+                    UpdateCameraToggleButton(cameraEnabled);
+                }
             }));
         }
         catch (InvalidOperationException) when (cameraStopping || IsDisposed || !IsHandleCreated)
@@ -470,6 +697,24 @@ public partial class IoTDashboardForm : Form
         btnMuteBuzzer.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
         btnMuteBuzzer.Enabled = false;
 
+        int reconnectWidth = Scale(168);
+        int reconnectGap = Scale(10);
+        btnReconnectArduino.Name = "btnReconnectArduino";
+        btnReconnectArduino.AccessibleName = "Kết nối lại Arduino";
+        btnReconnectArduino.Text = "Kết nối lại Arduino";
+        btnReconnectArduino.Size = new Size(reconnectWidth, lblNotice.Height);
+        btnReconnectArduino.Location = new Point(lblNotice.Right - reconnectWidth, lblNotice.Top);
+        btnReconnectArduino.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        btnReconnectArduino.FlatStyle = FlatStyle.Flat;
+        btnReconnectArduino.FlatAppearance.BorderSize = 0;
+        btnReconnectArduino.BackColor = Color.FromArgb(22, 159, 86);
+        btnReconnectArduino.ForeColor = Color.White;
+        btnReconnectArduino.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+        btnReconnectArduino.Cursor = Cursors.Hand;
+        lblNotice.Width = Math.Max(Scale(180), lblNotice.Width - reconnectWidth - reconnectGap);
+        Controls.Add(btnReconnectArduino);
+        btnReconnectArduino.BringToFront();
+
         pnlLedCard.Controls.AddRange(new Control[]
         {
             lblLedTitle, lblLedSubtitle,
@@ -539,30 +784,18 @@ public partial class IoTDashboardForm : Form
         picCamera.SizeMode = PictureBoxSizeMode.Zoom;
         picCamera.Location = new Point(Scale(18), Scale(96));
         picCamera.Height = (int)Math.Round(picCamera.Width * 9f / 16f);
-        pnlCameraCard.Height = picCamera.Bottom + Scale(18);
 
         txtPhoneCameraUrl.Name = "txtPhoneCameraUrl";
         txtPhoneCameraUrl.AccessibleName = "Địa chỉ luồng MJPEG camera điện thoại";
-        txtPhoneCameraUrl.Location = new Point(Scale(18), Scale(42));
         txtPhoneCameraUrl.Width = picCamera.Right - txtPhoneCameraUrl.Left;
+        txtPhoneCameraUrl.Location = new Point(Scale(18), picCamera.Bottom + Scale(14));
         txtPhoneCameraUrl.Font = new Font("Segoe UI", 9F);
+        txtPhoneCameraUrl.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
         txtPhoneCameraUrl.Text =
             Environment.GetEnvironmentVariable("SMARTFARM_PHONE_CAMERA_URL", EnvironmentVariableTarget.Process)
             ?? Environment.GetEnvironmentVariable("SMARTFARM_PHONE_CAMERA_URL", EnvironmentVariableTarget.User)
             ?? string.Empty;
         txtPhoneCameraUrl.PlaceholderText = "Dán địa chỉ MJPEG từ điện thoại, ví dụ: http://192.168.1.20:8080/video";
-        txtPhoneCameraUrl.TextChanged += (_, _) =>
-        {
-            string url = txtPhoneCameraUrl.Text.Trim();
-            Environment.SetEnvironmentVariable(
-                "SMARTFARM_PHONE_CAMERA_URL",
-                string.IsNullOrWhiteSpace(url) ? null : url,
-                EnvironmentVariableTarget.Process);
-            Environment.SetEnvironmentVariable(
-                "SMARTFARM_PHONE_CAMERA_URL",
-                string.IsNullOrWhiteSpace(url) ? null : url,
-                EnvironmentVariableTarget.User);
-        };
         lblCameraSubtitle.Location = new Point(Scale(18), Scale(70));
         lblCameraSubtitle.Width = picCamera.Width;
 
@@ -574,12 +807,29 @@ public partial class IoTDashboardForm : Form
         btnCameraToggle.FlatStyle = FlatStyle.Flat;
         btnCameraToggle.FlatAppearance.BorderSize = 0;
         btnCameraToggle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+        btnCameraToggle.Text = "Kết nối";
         lblCameraTitle.Size = new Size(
             btnCameraToggle.Left - lblCameraTitle.Left - Scale(10),
             lblCameraTitle.Height);
         UpdateCameraToggleButton(false);
+        btnCameraToggle.Enabled = cameraEnabled || IsValidPhoneCameraUrl(txtPhoneCameraUrl.Text);
+        txtPhoneCameraUrl.TextChanged += (_, _) =>
+        {
+            if (!cameraEnabled)
+            {
+                string url = txtPhoneCameraUrl.Text.Trim();
+                btnCameraToggle.Enabled = string.IsNullOrWhiteSpace(url) || IsValidPhoneCameraUrl(url);
+            }
+        };
+        pnlCameraCard.Height = txtPhoneCameraUrl.Bottom + Scale(18);
         pnlCameraCard.Controls.Add(txtPhoneCameraUrl);
         pnlCameraCard.Controls.Add(btnCameraToggle);
+    }
+
+    private static bool IsValidPhoneCameraUrl(string value)
+    {
+        return Uri.TryCreate(value?.Trim(), UriKind.Absolute, out Uri? uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
     }
 
     private static void ReplaceCardContent(CardPanel card, Control[] retainedControls)
@@ -687,6 +937,7 @@ public partial class IoTDashboardForm : Form
             return;
         }
 
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải dữ liệu cảm biến...");
         try
         {
             sensorData = await (ioTService?.LoadAsync(greenhouseId, lifetimeCancellation.Token)
@@ -920,14 +1171,24 @@ public partial class IoTDashboardForm : Form
             UpdateWarningDisplay(thresholdAlarm || boardAlarmActive, reading.BuzzerMuted);
             SyncThresholdAlarmCommand(thresholdAlarm);
 
+            bool allowAutoAlert = !IoTService.IsInConnectAlertGracePeriod;
             if (reading.Soil is decimal soilReading && IsSensorEnabled("soil"))
-                await StoreSensorReadingAsync("soil", soilReading).ConfigureAwait(true);
+                await StoreSensorReadingAsync("soil", soilReading, allowAutoAlert).ConfigureAwait(true);
             if (reading.Temperature is decimal temperatureReading && IsSensorEnabled("temperature"))
-                await StoreSensorReadingAsync("temperature", temperatureReading).ConfigureAwait(true);
+                await StoreSensorReadingAsync("temperature", temperatureReading, allowAutoAlert).ConfigureAwait(true);
             if (reading.Humidity is decimal humidityReading && IsSensorEnabled("humidity"))
-                await StoreSensorReadingAsync("humidity", humidityReading).ConfigureAwait(true);
+                await StoreSensorReadingAsync("humidity", humidityReading, allowAutoAlert).ConfigureAwait(true);
             if (reading.Light is decimal lightReading && IsSensorEnabled("light"))
-                await StoreSensorReadingAsync("light", lightReading).ConfigureAwait(true);
+                await StoreSensorReadingAsync("light", lightReading, allowAutoAlert).ConfigureAwait(true);
+
+            if (allowAutoAlert
+                && (thresholdAlarm || boardAlarmActive)
+                && AppSession.CurrentGreenhouseId is int alertGreenhouseId
+                && DateTime.UtcNow - lastAlertNotifyUtc >= TimeSpan.FromMinutes(5))
+            {
+                lastAlertNotifyUtc = DateTime.UtcNow;
+                AlertsView.NotifyAlertsChanged(alertGreenhouseId);
+            }
 
             if (reading.Pump is bool pumpState)
                 await PersistDeviceStateIfChangedAsync("pump", pumpState).ConfigureAwait(true);
@@ -950,7 +1211,7 @@ public partial class IoTDashboardForm : Form
         }
     }
 
-    private async Task StoreSensorReadingAsync(string category, decimal value)
+    private async Task StoreSensorReadingAsync(string category, decimal value, bool allowAutoAlert = true)
     {
         SensorData? sensor = FindSensorByCategory(category);
         if (sensor is null)
@@ -961,7 +1222,7 @@ public partial class IoTDashboardForm : Form
             return;
 
         if (ioTService is not null)
-            await ioTService.StoreReadingAsync(sensor.SensorId, value, lifetimeCancellation.Token).ConfigureAwait(false);
+            await ioTService.StoreReadingAsync(sensor.SensorId, value, lifetimeCancellation.Token, allowAutoAlert).ConfigureAwait(false);
     }
 
     private void UpdateCachedSensorValue(string category, decimal value)
@@ -1042,6 +1303,7 @@ public partial class IoTDashboardForm : Form
 
     private async void SendDeviceCommand(string device, bool isOn)
     {
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang cập nhật trạng thái thiết bị...");
         if (applyingDeviceState || ioTService is null) return;
         try
         {
@@ -1136,6 +1398,7 @@ public partial class IoTDashboardForm : Form
             SendDeviceCommand("growLight", tglLedGreen.Checked);
         };
         btnMuteBuzzer.Click += async (_, _) => await MuteBuzzerAsync().ConfigureAwait(true);
+        btnReconnectArduino.Click += async (_, _) => await ReconnectArduinoAsync().ConfigureAwait(true);
         btnCameraToggle.Click += async (_, _) => await ToggleCameraAsync().ConfigureAwait(true);
         cboAlertSensor.SelectedIndexChanged += (_, _) => UpdateThresholdEditor();
         btnUpdateThresholds.Click += async (_, _) => await SaveThresholdsAsync().ConfigureAwait(true);
@@ -1152,6 +1415,7 @@ public partial class IoTDashboardForm : Form
         params string[] categories)
     {
         if (applyingDeviceState) return;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang cập nhật trạng thái cảm biến...");
 
         SensorData[] targetSensors = sensorData
             .Where(sensor => categories.Contains(GetSensorCategory(sensor) ?? string.Empty))
@@ -1266,6 +1530,7 @@ public partial class IoTDashboardForm : Form
         if (confirmation != DialogResult.OK)
             return;
 
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang cập nhật ngưỡng cảm biến...");
         btnUpdateThresholds.Enabled = false;
         SetThresholdStatus("Đang cập nhật Supabase…", null);
         try
@@ -1291,6 +1556,8 @@ public partial class IoTDashboardForm : Form
             bool thresholdAlarm = IsAnySensorOutsideThreshold();
             UpdateWarningDisplay(thresholdAlarm || boardAlarmActive);
             SyncThresholdAlarmCommand(thresholdAlarm);
+            if (thresholdAlarm)
+                AlertsView.NotifyAlertsChanged(greenhouseId);
             SetStatusNotice("Đã cập nhật ngưỡng Supabase.", true);
             SyncPumpRuleCommand();
         }
@@ -1459,6 +1726,7 @@ public partial class IoTDashboardForm : Form
 
     private async Task MuteBuzzerAsync()
     {
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tắt còi cảnh báo...");
         if (!canControlDevices || !alarmActive || buzzerMuted)
             return;
 
@@ -1523,11 +1791,15 @@ public partial class IoTDashboardForm : Form
         bool wasConnected = arduinoConnected;
         arduinoConnected = connected && ioTService?.IsConnected == true;
         if (!arduinoConnected)
+        {
+            IoTService.ClearConnectAlertGracePeriod();
             ApplyDisconnectedState();
+        }
         else
         {
             if (!wasConnected)
             {
+                IoTService.BeginConnectAlertGracePeriod();
                 applyingDeviceState = true;
                 try
                 {

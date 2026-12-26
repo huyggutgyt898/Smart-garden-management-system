@@ -11,6 +11,8 @@ public sealed record GardenDto
     public string? ViTri { get; init; }
     public int? AdminID { get; init; }
     public string? TenNguoiQuanLy { get; init; }
+    public string? EmailNguoiQuanLy { get; init; }
+    public string? SoDienThoaiNguoiQuanLy { get; init; }
     public string? TenNhanVienDuocPhanCong { get; init; }
 }
 
@@ -46,7 +48,7 @@ public sealed record TechnicianOption
 
 /// <summary>
 /// Dữ liệu nhân viên hiển thị trong nhà kính, không sử dụng model User chứa hash mật khẩu.
-/// Email và số điện thoại chỉ được Service/Repository cung cấp cho Admin.
+/// Email và số điện thoại chỉ được truy vấn riêng cho danh sách đồng nghiệp KTV cùng nhà kính.
 /// </summary>
 public sealed record GardenStaffItem
 {

@@ -143,12 +143,12 @@ public static class FeaturePage
     {
         void Fit(object? sender, EventArgs args)
         {
-            int width = Math.Max(1, container.ClientSize.Width - container.Padding.Horizontal - 8);
+            int width = container.ClientSize.Width - container.Padding.Horizontal - 8;
+            if (width <= 0) return;
             foreach (Label label in labels)
                 if (label.MaximumSize.Width != width) label.MaximumSize = new Size(width, 0);
         }
         container.Resize += Fit;
-        Fit(container, EventArgs.Empty);
     }
 
     private static string? scopeLocation;
@@ -186,7 +186,7 @@ public static class FeaturePage
         string baseScope = user.NhaKinhID is int id
             ? "Phạm vi: " + (string.IsNullOrWhiteSpace(user.TenNhaKinh) ? "Nhà kính #" + id : user.TenNhaKinh)
             : user.IsAdmin
-                ? "Phạm vi: Nhà kính do bạn phụ trách"
+                ? "Phạm vi: Tất cả nhà kính"
                 : "Bạn chưa được phân công nhà kính.";
 
         if (!string.IsNullOrWhiteSpace(scopeLocation) && user.NhaKinhID.HasValue)

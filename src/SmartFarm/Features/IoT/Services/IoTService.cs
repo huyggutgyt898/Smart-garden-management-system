@@ -15,9 +15,12 @@ using SmartFarm.Features.IoT.Models;
 public sealed class IoTService : IDisposable
 {
     private readonly SensorDataRepository repository = new();
+    private static readonly object ActiveInstanceSync = new();
+    private static IoTService? activeInstance;
     private SerialPort? serialPort;
     private readonly object sync = new();
     private readonly StringBuilder receiveBuffer = new();
+    private bool connectionAttemptRunning;
     private bool disposed;
     private bool connectionState;
 
@@ -25,74 +28,119 @@ public sealed class IoTService : IDisposable
     public event EventHandler<string>? CommunicationError;
     public event EventHandler<bool>? ConnectionChanged;
 
-    public bool IsConnected => serialPort?.IsOpen == true;
+    public bool IsConnected
+    {
+        get
+        {
+            lock (sync)
+                return !disposed && serialPort?.IsOpen == true;
+        }
+    }
     public string? ConnectionError { get; private set; }
 
-    public IoTService()
-    {
-        TryConnect();
-    }
+    public IoTService() { }
 
     public bool TryConnect()
     {
-        if (disposed) return false;
-
         lock (sync)
         {
+            if (disposed) return false;
             if (serialPort?.IsOpen == true)
                 return true;
+            if (connectionAttemptRunning)
+                return false;
 
             serialPort?.Dispose();
             serialPort = null;
+            connectionAttemptRunning = true;
         }
 
-        string? configuredPort = Environment.GetEnvironmentVariable("SMARTFARM_COM_PORT");
-        string[] candidates = string.IsNullOrWhiteSpace(configuredPort)
-            ? SerialPort.GetPortNames()
-            : new[] { configuredPort.Trim() };
-
-        string? connectionError = null;
-        foreach (string portName in candidates)
+        if (activeInstance is not null && !ReferenceEquals(activeInstance, this))
         {
-            var candidate = new SerialPort(portName, 9600)
+            IoTService? previous;
+            lock (ActiveInstanceSync)
             {
-                Encoding = Encoding.UTF8,
-                NewLine = "\n",
-                WriteTimeout = 1000
-            };
-            try
-            {
-                candidate.Open();
-                candidate.DataReceived += OnDataReceived;
-                lock (sync)
-                {
-                    serialPort = candidate;
-                }
-                ConnectionError = null;
-                if (!connectionState)
-                {
-                    connectionState = true;
-                    ConnectionChanged?.Invoke(this, true);
-                }
-                return true;
+                previous = !ReferenceEquals(activeInstance, this) ? activeInstance : null;
             }
-            catch (Exception ex)
-            {
-                connectionError = ex.Message;
-                candidate.Dispose();
-            }
+            previous?.ReleasePort();
         }
 
-        if (candidates.Length == 0)
-            ConnectionError = "Không tìm thấy cổng COM. Hãy kết nối Arduino bằng USB.";
-        else
-            ConnectionError = connectionError;
-        if (connectionState)
+        try
         {
-            connectionState = false;
-            ConnectionChanged?.Invoke(this, false);
+            string? configuredPort = Environment.GetEnvironmentVariable("SMARTFARM_COM_PORT");
+            string[] candidates = string.IsNullOrWhiteSpace(configuredPort)
+                ? SerialPort.GetPortNames()
+                : new[] { configuredPort.Trim() };
+
+            string? connectionError = null;
+            foreach (string portName in candidates)
+            {
+                var candidate = new SerialPort(portName, 9600)
+                {
+                    Encoding = Encoding.UTF8,
+                    NewLine = "\n",
+                    WriteTimeout = 1000
+                };
+                try
+                {
+                    candidate.Open();
+                    candidate.DataReceived += OnDataReceived;
+
+                    bool notifyConnected;
+                    lock (sync)
+                    {
+                        if (disposed)
+                        {
+                            candidate.DataReceived -= OnDataReceived;
+                            candidate.Dispose();
+                            return false;
+                        }
+
+                        serialPort = candidate;
+                        ConnectionError = null;
+                        notifyConnected = !connectionState;
+                        connectionState = true;
+                    }
+
+                    lock (ActiveInstanceSync)
+                    {
+                        activeInstance = this;
+                    }
+
+                    if (notifyConnected)
+                    {
+                        BeginConnectAlertGracePeriod();
+                        ConnectionChanged?.Invoke(this, true);
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    connectionError = ex.Message;
+                    candidate.Dispose();
+                }
+            }
+
+            bool notifyDisconnected;
+            lock (sync)
+            {
+                if (disposed) return false;
+                ConnectionError = candidates.Length == 0
+                    ? "Không tìm thấy cổng COM. Hãy kết nối Arduino bằng USB."
+                    : connectionError;
+                notifyDisconnected = connectionState;
+                connectionState = false;
+            }
+
+            if (notifyDisconnected)
+                ConnectionChanged?.Invoke(this, false);
+            return false;
         }
-        return false;
+        finally
+        {
+            lock (sync)
+                connectionAttemptRunning = false;
+        }
     }
 
     public async Task<IReadOnlyList<SensorData>> LoadAsync(
@@ -100,11 +148,28 @@ public sealed class IoTService : IDisposable
         CancellationToken cancellationToken = default) =>
         await repository.GetSensorDataAsync(greenhouseId, cancellationToken).ConfigureAwait(false);
 
+    public static readonly TimeSpan ConnectAlertGracePeriod = TimeSpan.FromSeconds(30);
+    private static long suppressAutoAlertsUntilTicks;
+
+    public static bool IsInConnectAlertGracePeriod =>
+        Interlocked.Read(ref suppressAutoAlertsUntilTicks) is long ticks &&
+        ticks > 0 &&
+        DateTime.UtcNow.Ticks < ticks;
+
+    public static void BeginConnectAlertGracePeriod() =>
+        Interlocked.Exchange(
+            ref suppressAutoAlertsUntilTicks,
+            (DateTime.UtcNow + ConnectAlertGracePeriod).Ticks);
+
+    public static void ClearConnectAlertGracePeriod() =>
+        Interlocked.Exchange(ref suppressAutoAlertsUntilTicks, 0);
+
     public async Task StoreReadingAsync(
         long sensorId,
         decimal value,
-        CancellationToken cancellationToken = default) =>
-        await repository.InsertReadingAsync(sensorId, value, cancellationToken).ConfigureAwait(false);
+        CancellationToken cancellationToken = default,
+        bool allowAutoAlert = true) =>
+        await repository.InsertReadingAsync(sensorId, value, cancellationToken, allowAutoAlert).ConfigureAwait(false);
 
     public async Task UpdateSensorThresholdAsync(
         long greenhouseId,
@@ -179,6 +244,42 @@ public sealed class IoTService : IDisposable
         return true;
     }
 
+    public bool Reconnect()
+    {
+        lock (sync)
+        {
+            if (disposed) return false;
+        }
+
+        SerialPort? previousPort;
+        lock (sync)
+        {
+            previousPort = serialPort;
+            serialPort = null;
+        }
+
+        if (previousPort is not null)
+        {
+            previousPort.DataReceived -= OnDataReceived;
+            try
+            {
+                if (previousPort.IsOpen) previousPort.Close();
+            }
+            catch
+            {
+            }
+            previousPort.Dispose();
+        }
+
+        lock (sync)
+        {
+            receiveBuffer.Clear();
+            connectionState = false;
+        }
+        ClearConnectAlertGracePeriod();
+        return TryConnect();
+    }
+
     private void MarkDisconnected()
     {
         SerialPort? disconnectedPort;
@@ -207,16 +308,44 @@ public sealed class IoTService : IDisposable
         ConnectionChanged?.Invoke(this, false);
     }
 
+    private void ReleasePort()
+    {
+        SerialPort? port;
+        lock (sync)
+        {
+            port = serialPort;
+            serialPort = null;
+            receiveBuffer.Clear();
+            connectionState = false;
+        }
+
+        lock (ActiveInstanceSync)
+        {
+            if (ReferenceEquals(activeInstance, this))
+                activeInstance = null;
+        }
+
+        if (port is null) return;
+        port.DataReceived -= OnDataReceived;
+        try
+        {
+            if (port.IsOpen) port.Close();
+        }
+        catch
+        {
+        }
+        port.Dispose();
+    }
+
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
-        if (serialPort is not null)
+        lock (sync)
         {
-            serialPort.DataReceived -= OnDataReceived;
-            if (serialPort.IsOpen) serialPort.Close();
-            serialPort.Dispose();
+            if (disposed) return;
+            disposed = true;
         }
+
+        ReleasePort();
     }
 
     private void OnDataReceived(object sender, SerialDataReceivedEventArgs args)

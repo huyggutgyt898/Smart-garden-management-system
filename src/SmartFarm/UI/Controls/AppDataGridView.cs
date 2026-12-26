@@ -5,6 +5,10 @@ using SmartFarm.UI.Theme;
 namespace SmartFarm.UI.Controls;
 public class AppDataGridView : DataGridView
 {
+    private int clickedSelectedRow = -1;
+
+    public bool ToggleSelectionOnClick { get; set; }
+
     public AppDataGridView()
     {
         BorderStyle = BorderStyle.None;
@@ -28,6 +32,31 @@ public class AppDataGridView : DataGridView
         CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
         GridColor = AppColors.Border;
     }
+
+    protected override void OnCellMouseDown(DataGridViewCellMouseEventArgs e)
+    {
+        clickedSelectedRow = ToggleSelectionOnClick && e.RowIndex >= 0 && Rows[e.RowIndex].Selected
+            ? e.RowIndex
+            : -1;
+        base.OnCellMouseDown(e);
+    }
+
+    protected override void OnCellClick(DataGridViewCellEventArgs e)
+    {
+        bool shouldToggleOff = ToggleSelectionOnClick
+            && e.RowIndex >= 0
+            && e.RowIndex == clickedSelectedRow;
+        clickedSelectedRow = -1;
+        base.OnCellClick(e);
+
+        if (!shouldToggleOff || e.RowIndex >= Rows.Count || !Rows[e.RowIndex].Selected)
+            return;
+
+        ClearSelection();
+        CurrentCell = null;
+        OnSelectionChanged(EventArgs.Empty);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);

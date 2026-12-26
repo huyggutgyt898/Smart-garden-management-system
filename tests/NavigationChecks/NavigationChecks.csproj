@@ -6,6 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/SmartFarm/Features/Plants/Models/Plant.cs" Link="Plant.cs" />
+    <Compile Include="../../src/SmartFarm/Features/Plants/Services/PlantExcelService.cs" Link="PlantExcelService.cs" />
+    <Compile Include="../../src/SmartFarm/Features/Auth/Models/Employeedtos.cs" Link="Employeedtos.cs" />
+    <Compile Include="../../src/SmartFarm/Features/Auth/Services/EmployeeExcelService.cs" Link="EmployeeExcelService.cs" />
+    <Compile Include="../../src/SmartFarm/Features/Garden/Models/GardenDtos.cs" Link="GardenDtos.cs" />
     <Compile Include="../../src/SmartFarm/Core/Common/AppRoutes.cs" Link="AppRoutes.cs" />
     <Compile Include="../../src/SmartFarm/Core/Common/AuthorizationService.cs" Link="AuthorizationService.cs" />
     <Compile Include="../../src/SmartFarm/Core/Common/AppSession.cs" Link="AppSession.cs" />
@@ -17,5 +22,6 @@
     <Compile Include="../../src/SmartFarm/Features/IoT/Models/SensorThresholdEvaluator.cs" Link="SensorThresholdEvaluator.cs" />
     <Compile Include="../../src/SmartFarm/Dashboard/Services/LocationNameMatcher.cs" Link="LocationNameMatcher.cs" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+    <PackageReference Include="ClosedXML" Version="0.105.1" />
   </ItemGroup>
 </Project>

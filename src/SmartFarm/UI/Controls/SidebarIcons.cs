@@ -4,7 +4,7 @@ using SmartFarm.UI.Theme;
 
 namespace SmartFarm.UI.Controls;
 
-internal enum SidebarIcon { Home, Greenhouse, People, Plant, Calendar, Task, Sensor, Sparkles, Report, Account }
+internal enum SidebarIcon { Home, Greenhouse, People, Plant, Calendar, Task, Sensor, Sparkles, Report, Account, Warning, Notebook }
 
 internal static class SidebarIcons
 {
@@ -23,7 +23,26 @@ internal static class SidebarIcons
         using var graphics = Graphics.FromImage(image);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var pen = new Pen(Color.White, 6) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        if (kind == SidebarIcon.Calendar)
+        if (kind == SidebarIcon.Warning)
+        {
+            graphics.DrawPolygon(pen, new[]
+            {
+                new Point(48, 14), new Point(84, 78), new Point(12, 78)
+            });
+            graphics.DrawLine(pen, 48, 35, 48, 58);
+            graphics.DrawEllipse(pen, 45, 65, 6, 6);
+        }
+        else if (kind == SidebarIcon.Notebook)
+        {
+            graphics.DrawRectangle(pen, 22, 14, 56, 68);
+            graphics.DrawLine(pen, 15, 29, 27, 29);
+            graphics.DrawLine(pen, 15, 48, 27, 48);
+            graphics.DrawLine(pen, 15, 67, 27, 67);
+            graphics.DrawLine(pen, 36, 33, 66, 33);
+            graphics.DrawLine(pen, 36, 48, 66, 48);
+            graphics.DrawLine(pen, 36, 63, 56, 63);
+        }
+        else if (kind == SidebarIcon.Calendar)
         {
             graphics.DrawRectangle(pen, 15, 23, 66, 59);
             graphics.DrawLine(pen, 15, 40, 81, 40);

@@ -14,7 +14,10 @@ public sealed record AlertRecord(
     decimal? MaximumThreshold,
     string Severity,
     string Status,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    long? ProcessorId,
+    DateTimeOffset? ProcessedAt,
+    string? ProcessorName);
 
 public sealed record AlertSensorOption(
     long SensorId,

@@ -26,4 +26,4 @@ public class FarmTask
     public DateTime? ThoiGianNop { get; set; }
 }
 
-public record LookupItem(int Id, string Name);
+public record LookupItem(int Id, string Name, int? GreenhouseId = null);

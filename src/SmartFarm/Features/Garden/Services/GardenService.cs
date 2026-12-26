@@ -49,13 +49,19 @@ public class GardenService
             return data is null
                 ? Result<GardenDto>.Failure(ResultErrorKind.Validation, "Nhà kính không còn tồn tại. Hãy làm mới danh sách.")
                 : Result<GardenDto>.Success(data);
-        }, cancellationToken, greenhouseId);
+        }, cancellationToken);
     }
 
     public Task<Result<IReadOnlyList<GardenStaffItem>>> GetEmployeesAsync(
         int greenhouseId, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default) =>
         ReadRelatedAsync<GardenStaffItem>(greenhouseId, pageNumber, pageSize,
             (actorId, ct) => gardens.GetEmployeesAsync(actorId, greenhouseId, pageNumber, pageSize, ct), cancellationToken);
+
+    public Task<Result<IReadOnlyList<GardenStaffItem>>> GetTechnicianColleaguesAsync(
+        int greenhouseId, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default) =>
+        ReadRelatedAsync<GardenStaffItem>(greenhouseId, pageNumber, pageSize,
+            (actorId, ct) => gardens.GetTechnicianColleaguesAsync(actorId, greenhouseId, pageNumber, pageSize, ct),
+            cancellationToken);
 
     public Task<Result<IReadOnlyList<GardenSeasonItem>>> GetSeasonsAsync(
         int greenhouseId, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default) =>
@@ -117,10 +123,14 @@ public class GardenService
         {
             if (!TryNormalizeInput(input, out GardenInput normalized, out string error))
                 return Result<int>.Failure(ResultErrorKind.Validation, error);
-            if (await gardens.GetByIdAsync(actorId, greenhouseId, ct).ConfigureAwait(false) is null)
+            GardenDto? current = await gardens.GetByIdAsync(actorId, greenhouseId, ct).ConfigureAwait(false);
+            if (current is null)
                 return GardenNotFound<int>();
-            Result? managerError = await ValidateManagerAsync(normalized.AdminID, ct).ConfigureAwait(false);
-            if (managerError is not null) return Result<int>.Failure(managerError.ErrorKind, managerError.Message);
+            if (normalized.AdminID != current.AdminID)
+            {
+                Result? managerError = await ValidateManagerAsync(normalized.AdminID, ct).ConfigureAwait(false);
+                if (managerError is not null) return Result<int>.Failure(managerError.ErrorKind, managerError.Message);
+            }
             // UpdateAsync hiện chỉ kiểm tra quản lý mới trong transaction; khi giữ nguyên
             // AdminID, bước kiểm tra Service này chưa thể khóa vai trò/trạng thái đến lúc ghi.
             GardenRepository.GardenWriteResult result = await gardens.UpdateAsync(actorId, greenhouseId, normalized, ct).ConfigureAwait(false);

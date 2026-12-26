@@ -21,7 +21,21 @@ public sealed class OverviewView : UserControl
 {
     private readonly DashboardService dashboardService = new();
     private readonly CancellationTokenSource lifetime = new();
+    private readonly System.Windows.Forms.Timer liveRefreshTimer = new() { Interval = 5000 };
+    private readonly System.Collections.Generic.Dictionary<(long GreenhouseId, string SensorType), SensorCardRefs> sensorCards = new();
+    private readonly System.Collections.Generic.List<long> renderedGreenhouseIds = new();
     private readonly Label statusLabel;
+
+    private sealed class SensorCardRefs
+    {
+        public required Label ValueLabel { get; init; }
+        public required Panel StatusDot { get; init; }
+        public required Label StatusLabel { get; init; }
+        public required Label ThresholdLabel { get; init; }
+        public required Label TimeLabel { get; init; }
+        public required Panel TrendHost { get; init; }
+        public SimpleLineChart? TrendChart { get; set; }
+    }
     private readonly AppButton refreshButton;
     private readonly Panel contentPanel;
     private readonly TableLayoutPanel contentStack;
@@ -61,7 +75,9 @@ public sealed class OverviewView : UserControl
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.Controls.Add(FeaturePage.Header(
             "Tổng quan",
-            "Dữ liệu của nhà kính được phân công cho tài khoản đang đăng nhập."), 0, 0);
+            AppSession.IsAdmin && AppSession.CurrentGreenhouseId is null
+                ? "Dữ liệu tổng hợp của tất cả nhà kính."
+                : "Dữ liệu của nhà kính được phân công cho tài khoản đang đăng nhập."), 0, 0);
 
         statusLabel = new Label
         {
@@ -123,28 +139,62 @@ public sealed class OverviewView : UserControl
         layout.Controls.Add(contentPanel, 0, 1);
         Controls.Add(layout);
 
-        VisibleChanged += (_, _) =>
+        liveRefreshTimer.Tick += async (_, _) =>
         {
-            if (Visible && !hasLoaded && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
+            if (Visible && !isLoading && !IsDisposed && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
+                await RefreshAsync(silent: true);
+        };
+
+        Load += (_, _) =>
+        {
+            if (!hasLoaded && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
             {
                 _ = RefreshAsync();
+                liveRefreshTimer.Start();
             }
         };
-        Disposed += (_, _) => lifetime.Cancel();
+        VisibleChanged += (_, _) =>
+        {
+            if (LicenseManager.UsageMode == LicenseUsageMode.Designtime || IsDisposed)
+                return;
+
+            if (Visible)
+            {
+                liveRefreshTimer.Start();
+                if (hasLoaded && !isLoading)
+                    _ = RefreshAsync(silent: true);
+            }
+            else
+            {
+                liveRefreshTimer.Stop();
+            }
+        };
+        Disposed += (_, _) =>
+        {
+            liveRefreshTimer.Stop();
+            liveRefreshTimer.Dispose();
+            lifetime.Cancel();
+        };
         FitContentWidth();
         ShowMessage("Đang tải dữ liệu nhà kính...");
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool silent = false)
     {
         if (isLoading || IsDisposed)
         {
             return;
         }
 
+        using BusyOperation? busy = silent
+            ? null
+            : AppBusyIndicator.Begin("Đang tải dữ liệu tổng quan...");
         isLoading = true;
-        refreshButton.Enabled = false;
-        statusLabel.Text = "Đang tải dữ liệu từ Supabase và Open-Meteo...";
+        if (!silent)
+        {
+            refreshButton.Enabled = false;
+            statusLabel.Text = "Đang tải dữ liệu từ Supabase và Open-Meteo...";
+        }
         if (!hasSuccessfulLoad)
         {
             ShowMessage("Đang tải dữ liệu nhà kính...");
@@ -154,18 +204,36 @@ public sealed class OverviewView : UserControl
         {
             bool hadSuccessfulLoad = hasSuccessfulLoad;
             var summary = await dashboardService.LoadOverviewAsync(lifetime.Token);
-            RenderSummary(summary);
-            if (!hadSuccessfulLoad)
+            if (IsDisposed) return;
+
+            bool canUpdateInPlace = silent
+                && hadSuccessfulLoad
+                && renderedGreenhouseIds.Count == summary.Greenhouses.Count
+                && summary.Greenhouses.Select(g => g.GreenhouseId).SequenceEqual(renderedGreenhouseIds);
+
+            if (canUpdateInPlace)
             {
-                contentPanel.AutoScrollPosition = Point.Empty;
+                UpdateSensorValuesInPlace(summary);
+            }
+            else
+            {
+                Point scrollOffset = new(-contentPanel.AutoScrollPosition.X, -contentPanel.AutoScrollPosition.Y);
+                contentPanel.SuspendLayout();
+                try
+                {
+                    RenderSummary(summary);
+                    contentPanel.AutoScrollPosition = hadSuccessfulLoad ? scrollOffset : Point.Empty;
+                }
+                finally
+                {
+                    contentPanel.ResumeLayout(true);
+                }
             }
             hasLoaded = true;
             hasSuccessfulLoad = true;
-            statusLabel.Text = summary.AlertSyncWarning is not null
-                ? "Đã tải dữ liệu · Đồng bộ cảnh báo chưa thành công."
-                : summary.Greenhouses.Count == 0
-                    ? "Không tìm thấy nhà kính được phân công cho tài khoản này."
-                    : $"Cập nhật lúc {summary.LoadedAt.ToString("HH:mm:ss", CultureInfo.GetCultureInfo("vi-VN"))}.";
+            statusLabel.Text = summary.Greenhouses.Count == 0
+                ? "Không tìm thấy nhà kính được phân công cho tài khoản này."
+                : $"Cập nhật lúc {summary.LoadedAt.ToString("HH:mm:ss", CultureInfo.GetCultureInfo("vi-VN"))}.";
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
@@ -217,19 +285,18 @@ public sealed class OverviewView : UserControl
     private void RenderSummary(DashboardSummary summary)
     {
         ClearContent();
-        if (summary.AlertSyncWarning is not null)
-        {
-            AddContentItem(ViewLayout.Card(
-                "Đồng bộ cảnh báo",
-                ViewLayout.EmptyState("Không thể đồng bộ cảnh báo tự động: " + summary.AlertSyncWarning)), 110);
-        }
+        sensorCards.Clear();
+        renderedGreenhouseIds.Clear();
 
         if (summary.Greenhouses.Count == 0)
         {
             FeaturePage.ClearScopeContext();
+            bool globalAdmin = AppSession.IsAdmin && AppSession.CurrentGreenhouseId is null;
             AddContentItem(ViewLayout.Card(
-                "Nhà kính được phân công",
-                ViewLayout.EmptyState("Tài khoản này chưa được phân công nhà kính.")), 150);
+                globalAdmin ? "Nhà kính trong hệ thống" : "Nhà kính được phân công",
+                ViewLayout.EmptyState(globalAdmin
+                    ? "Hệ thống chưa có nhà kính nào."
+                    : "Không tìm thấy nhà kính trong phạm vi tài khoản.")), 150);
             return;
         }
 
@@ -241,14 +308,31 @@ public sealed class OverviewView : UserControl
 
         foreach (var greenhouse in summary.Greenhouses)
         {
+            renderedGreenhouseIds.Add(greenhouse.GreenhouseId);
             AddContentItem(BuildSeasonRevenueCard(greenhouse), 116);
             AddContentItem(ViewLayout.Card(
                 "Cảm biến · Xu hướng 24 giờ",
-                BuildSensorsBody(greenhouse.Sensors)), 250);
+                BuildSensorsBody(greenhouse.GreenhouseId, greenhouse.Sensors)), 250);
             AddContentItem(BuildDetailsGrid(greenhouse), 380);
         }
 
         FitContentWidth();
+    }
+
+    private void UpdateSensorValuesInPlace(DashboardSummary summary)
+    {
+        string[] types = ["nhiet_do", "do_am_khong_khi", "do_am_dat", "cuong_do_anh_sang"];
+        foreach (var greenhouse in summary.Greenhouses)
+        {
+            foreach (string type in types)
+            {
+                if (!sensorCards.TryGetValue((greenhouse.GreenhouseId, type), out SensorCardRefs? card) || card is null)
+                    continue;
+
+                SensorSnapshot? sensor = greenhouse.Sensors.FirstOrDefault(item => item.Type == type);
+                ApplySensorSnapshot(card, type, sensor);
+            }
+        }
     }
 
     private static Control BuildSeasonRevenueCard(GreenhouseOverview greenhouse)
@@ -649,7 +733,7 @@ public sealed class OverviewView : UserControl
         _ => status
     };
 
-    private static Control BuildSensorsBody(System.Collections.Generic.IReadOnlyList<SensorSnapshot> sensors)
+    private Control BuildSensorsBody(long greenhouseId, System.Collections.Generic.IReadOnlyList<SensorSnapshot> sensors)
     {
         var panel = new TableLayoutPanel
         {
@@ -667,7 +751,7 @@ public sealed class OverviewView : UserControl
         for (int index = 0; index < types.Length; index++)
         {
             var sensor = sensors.FirstOrDefault(item => item.Type == types[index]);
-            var item = BuildSensorItem(types[index], sensor);
+            var item = BuildSensorItem(greenhouseId, types[index], sensor);
             item.Dock = DockStyle.Fill;
             item.Margin = new Padding(index == 0 ? 0 : 6, 0, index == types.Length - 1 ? 0 : 6, 0);
             panel.Controls.Add(item, index, 0);
@@ -675,27 +759,8 @@ public sealed class OverviewView : UserControl
         return panel;
     }
 
-    private static Control BuildSensorItem(string type, SensorSnapshot? sensor)
+    private Control BuildSensorItem(long greenhouseId, string type, SensorSnapshot? sensor)
     {
-        string value = sensor?.LatestValue is decimal reading
-            ? FormatSensorReading(type, reading, sensor.Unit)
-            : "—";
-        bool outsideThreshold = sensor?.LatestValue is decimal current &&
-            ((sensor.MinimumThreshold.HasValue && current < sensor.MinimumThreshold.Value) ||
-             (sensor.MaximumThreshold.HasValue && current > sensor.MaximumThreshold.Value));
-        string status = sensor is null ? "Chưa kết nối"
-            : !sensor.IsConnected ? "Ngoại tuyến"
-            : !sensor.IsActive ? "Đang tạm dừng"
-            : sensor.LatestValue is null ? "Chưa có dữ liệu"
-            : outsideThreshold ? "Cần chú ý"
-            : "Bình thường";
-        Color statusColor = outsideThreshold
-            ? AppColors.Error
-            : sensor is null || !sensor.IsConnected
-                ? AppColors.Warning
-                : !sensor.IsActive || sensor.LatestValue is null
-                    ? AppColors.TextMuted
-                    : AppColors.Success;
         var item = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -745,15 +810,14 @@ public sealed class OverviewView : UserControl
         valueRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         valueRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         valueRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        valueRow.Controls.Add(new Label
+        var valueLabel = new Label
         {
-            Text = value,
             Dock = DockStyle.Fill,
             Font = AppFonts.Metric,
-            ForeColor = outsideThreshold ? AppColors.Error : AppColors.TextPrimary,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 0);
+        };
+        valueRow.Controls.Add(valueLabel, 0, 0);
         var statusCell = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -765,27 +829,33 @@ public sealed class OverviewView : UserControl
         statusCell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
         statusCell.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         statusCell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        statusCell.Controls.Add(new Panel
+        var statusDot = new Panel
         {
             Size = new Size(6, 6),
-            BackColor = statusColor,
             Margin = new Padding(0, 0, 2, 0),
             Anchor = AnchorStyles.Left
-        }, 0, 0);
-        statusCell.Controls.Add(new Label
+        };
+        var statusLabel = new Label
         {
-            Text = status,
             Dock = DockStyle.Fill,
             Font = AppFonts.Small,
-            ForeColor = outsideThreshold ? AppColors.Error : AppColors.TextSecondary,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleRight,
             Padding = new Padding(2, 0, 0, 0)
-        }, 1, 0);
+        };
+        statusCell.Controls.Add(statusDot, 0, 0);
+        statusCell.Controls.Add(statusLabel, 1, 0);
         valueRow.Controls.Add(statusCell, 1, 0);
         item.Controls.Add(valueRow, 0, 1);
 
-        item.Controls.Add(BuildSensorTrend(type, sensor), 0, 2);
+        var trendHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppColors.Background,
+            Margin = Padding.Empty
+        };
+        item.Controls.Add(trendHost, 0, 2);
+
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -797,28 +867,115 @@ public sealed class OverviewView : UserControl
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
         footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        footer.Controls.Add(new Label
+        var thresholdLabel = new Label
         {
-            Text = FormatSensorThresholds(type, sensor),
             Dock = DockStyle.Fill,
             Font = AppFonts.Small,
             ForeColor = AppColors.TextMuted,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
-        }, 0, 0);
-        footer.Controls.Add(new Label
+        };
+        var timeLabel = new Label
         {
-            Text = sensor?.RecordedAt is DateTimeOffset recordedAt
-                ? recordedAt.ToLocalTime().ToString("HH:mm", CultureInfo.GetCultureInfo("vi-VN"))
-                : "—",
             Dock = DockStyle.Fill,
             Font = AppFonts.Small,
             ForeColor = AppColors.TextMuted,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleRight
-        }, 1, 0);
+        };
+        footer.Controls.Add(thresholdLabel, 0, 0);
+        footer.Controls.Add(timeLabel, 1, 0);
         item.Controls.Add(footer, 0, 3);
+
+        var refs = new SensorCardRefs
+        {
+            ValueLabel = valueLabel,
+            StatusDot = statusDot,
+            StatusLabel = statusLabel,
+            ThresholdLabel = thresholdLabel,
+            TimeLabel = timeLabel,
+            TrendHost = trendHost
+        };
+        sensorCards[(greenhouseId, type)] = refs;
+        ApplySensorSnapshot(refs, type, sensor);
         return item;
+    }
+
+    private static void ApplySensorSnapshot(SensorCardRefs card, string type, SensorSnapshot? sensor)
+    {
+        string value = sensor?.LatestValue is decimal reading
+            ? FormatSensorReading(type, reading, sensor.Unit)
+            : "—";
+        bool outsideThreshold = sensor?.LatestValue is decimal current &&
+            ((sensor.MinimumThreshold.HasValue && current < sensor.MinimumThreshold.Value) ||
+             (sensor.MaximumThreshold.HasValue && current > sensor.MaximumThreshold.Value));
+        string status = sensor is null ? "Chưa kết nối"
+            : !sensor.IsConnected ? "Ngoại tuyến"
+            : !sensor.IsActive ? "Đang tạm dừng"
+            : sensor.LatestValue is null ? "Chưa có dữ liệu"
+            : outsideThreshold ? "Cần chú ý"
+            : "Bình thường";
+        Color statusColor = outsideThreshold
+            ? AppColors.Error
+            : sensor is null || !sensor.IsConnected
+                ? AppColors.Warning
+                : !sensor.IsActive || sensor.LatestValue is null
+                    ? AppColors.TextMuted
+                    : AppColors.Success;
+        Color valueColor = outsideThreshold ? AppColors.Error : AppColors.TextPrimary;
+        Color statusTextColor = outsideThreshold ? AppColors.Error : AppColors.TextSecondary;
+        string thresholdText = FormatSensorThresholds(type, sensor);
+        string timeText = sensor?.RecordedAt is DateTimeOffset recordedAt
+            ? recordedAt.ToLocalTime().ToString("HH:mm", CultureInfo.GetCultureInfo("vi-VN"))
+            : "—";
+
+        if (card.ValueLabel.Text != value) card.ValueLabel.Text = value;
+        if (card.ValueLabel.ForeColor != valueColor) card.ValueLabel.ForeColor = valueColor;
+        if (card.StatusDot.BackColor != statusColor) card.StatusDot.BackColor = statusColor;
+        if (card.StatusLabel.Text != status) card.StatusLabel.Text = status;
+        if (card.StatusLabel.ForeColor != statusTextColor) card.StatusLabel.ForeColor = statusTextColor;
+        if (card.ThresholdLabel.Text != thresholdText) card.ThresholdLabel.Text = thresholdText;
+        if (card.TimeLabel.Text != timeText) card.TimeLabel.Text = timeText;
+
+        bool hasAdjacentMeasurements = false;
+        if (sensor is not null)
+        {
+            for (int index = 1; index < sensor.Trend.Count; index++)
+            {
+                if (sensor.Trend[index - 1].Value.HasValue && sensor.Trend[index].Value.HasValue)
+                {
+                    hasAdjacentMeasurements = true;
+                    break;
+                }
+            }
+        }
+
+        if (hasAdjacentMeasurements && sensor is not null)
+        {
+            var values = sensor.Trend
+                .Select(point => point.Value is decimal pointValue ? (float)pointValue : float.NaN)
+                .ToArray();
+            if (card.TrendChart is not null)
+            {
+                card.TrendChart.Values = values;
+            }
+            else
+            {
+                card.TrendHost.Controls.Clear();
+                var chart = BuildSensorTrend(type, sensor) as SimpleLineChart;
+                if (chart is not null)
+                {
+                    card.TrendChart = chart;
+                    card.TrendHost.Controls.Add(chart);
+                }
+            }
+        }
+        else if (card.TrendChart is not null || card.TrendHost.Controls.Count == 0)
+        {
+            card.TrendChart = null;
+            card.TrendHost.Controls.Clear();
+            card.TrendHost.Controls.Add(BuildSensorTrend(type, sensor));
+        }
     }
 
     private static Control BuildSensorTrend(string type, SensorSnapshot? sensor)

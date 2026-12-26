@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
+using System.Net.Mail;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using SmartFarm.Core.Common;
 using SmartFarm.Core.Enums;
+using SmartFarm.Features.Auth.Models;
 using SmartFarm.Features.Garden.Models;
 using SmartFarm.Features.Garden.Services;
 using SmartFarm.UI.Controls;
@@ -15,9 +19,9 @@ using SmartFarm.UI.Theme;
 namespace SmartFarm.Features.Garden.Views;
 
 /// <summary>
-/// Màn hình Nhà kính: tab "Danh sách nhà kính" (bảng chỉ đọc, thêm/sửa qua <see cref="GardenDialog"/>)
-/// và tab "Thông tin liên quan" (nhân viên, mùa vụ, thiết bị, công việc của nhà kính đang chọn).
-/// Chỉ gọi <see cref="GardenService"/>; Service tự kiểm tra quyền/phạm vi từ database.
+/// Admin xem danh sách và thông tin liên quan; KTV chỉ thấy nhà kính được giao cùng danh sách đồng nghiệp.
+/// Thêm/sửa nhà kính qua <see cref="GardenDialog"/>. Chỉ gọi <see cref="GardenService"/>;
+/// Service tự kiểm tra quyền/phạm vi từ database.
 /// Mọi yêu cầu tải đều có token hủy + số phiên bản: kết quả của yêu cầu cũ bị bỏ, không ghi đè nhà kính mới.
 /// </summary>
 public partial class GardenView : UserControl
@@ -28,6 +32,8 @@ public partial class GardenView : UserControl
 
     private readonly GardenService service;
     private readonly bool canManage;
+    private readonly bool isGlobalAdmin;
+    private readonly bool isScopedAdmin;
     private bool disposed;
 
     // ---- tab danh sách
@@ -82,6 +88,24 @@ public partial class GardenView : UserControl
     private int? relatedGardenId;
     private bool assignBusy;
 
+    // ---- trang KTV: thông tin nhà kính và danh sách đồng nghiệp
+    private Label technicianGardenName = null!;
+    private Label technicianGardenLocation = null!;
+    private Label technicianManagerName = null!;
+    private Panel technicianManagerEmailHost = null!;
+    private Panel technicianManagerPhoneHost = null!;
+    private Label technicianColleagueCount = null!;
+    private Panel technicianGardenCard = null!;
+    private Panel technicianRosterCard = null!;
+    private TableLayoutPanel technicianLayout = null!;
+    private FlowLayoutPanel technicianRows = null!;
+    private Panel technicianStatePanel = null!;
+    private Label technicianStateLabel = null!;
+    private AppButton btnTechnicianRetry = null!;
+    private CancellationTokenSource? technicianCts;
+    private int technicianVersion;
+    private bool? technicianStacked;
+
     public GardenView() : this(new GardenService()) { }
 
     public GardenView(GardenService service)
@@ -89,35 +113,44 @@ public partial class GardenView : UserControl
         FeaturePage.Demand(Permission.ViewGreenhouses);
         this.service = service ?? throw new ArgumentNullException(nameof(service));
         InitializeComponent();
-        if (AppSession.IsTechnician && AppSession.CurrentGreenhouseId is null)
+        User? currentUser = AppSession.CurrentUser;
+        isGlobalAdmin = currentUser is { VaiTro: RoleEnum.Admin, NhaKinhID: null };
+        isScopedAdmin = currentUser is { VaiTro: RoleEnum.Admin, NhaKinhID: not null };
+        if (AppSession.IsTechnician)
         {
-            FeaturePage.Attach(this, "Nhà kính", "Bạn chưa được phân công nhà kính.",
-                new FeatureTab("Nhà kính được giao", ViewLayout.Card("Nhà kính được giao",
-                    ViewLayout.EmptyState("Liên hệ quản trị viên để được phân công nhà kính."))));
+            canManage = false;
+            Control technicianTab = BuildTechnicianTab();
+            FeaturePage.Attach(this, "Đồng nghiệp tại nhà kính",
+                "Thông tin nhà kính được giao và danh sách đồng nghiệp cùng làm việc.",
+                new FeatureTab("Nhà kính", technicianTab));
+            btnTechnicianRetry.Click += OnTechnicianRetryClick;
+            Load += OnTechnicianViewLoad;
             return;
         }
 
         canManage = AuthorizationService.HasPermission(Permission.ManageGreenhouses);
-        string description = AppSession.IsTechnician
-            ? "Chỉ hiển thị nhà kính được phân công. " + FeaturePage.ScopeDescription()
-            : "Quản lý tên nhà kính, vị trí, người quản lý và xem các thông tin liên quan.";
+        string description = isScopedAdmin
+            ? "Xem tất cả nhà kính; chỉ cập nhật được nhà kính được giao cho bạn."
+            : "Quản lý danh sách nhà kính, tên, vị trí và người quản lý.";
         FeaturePage.Attach(this, "Nhà kính", description,
-            new FeatureTab("Danh sách nhà kính", BuildListTab()),
-            new FeatureTab("Thông tin liên quan", BuildRelatedTab()));
+            new FeatureTab("Danh sách nhà kính", BuildListTab()));
 
         tabs = FindTabControl(this);
         searchBox.Input.PlaceholderText = "Tìm theo tên hoặc vị trí nhà kính...";
-        ResetRelatedGroups();
-        UpdateRelatedHeader();
+        if (isGlobalAdmin)
+        {
+            ResetRelatedGroups();
+            UpdateRelatedHeader();
+        }
         UpdateListButtons();
 
         searchBox.SearchTextChanged += OnSearchTextChanged;
         searchTimer.Tick += OnSearchTimerTick;
         btnRefresh.Click += OnRefreshClick;
-        btnAdd.Click += OnAddClick;
+        if (isGlobalAdmin) btnAdd.Click += OnAddClick;
         btnEdit.Click += OnEditClick;
         listPane.Grid.SelectionChanged += OnListSelectionChanged;
-        listPane.Grid.CellDoubleClick += OnListCellDoubleClick;
+        if (isScopedAdmin) listPane.Grid.CellDoubleClick += OnListCellDoubleClick;
         listPane.RetryClicked += OnListRetry;
         relatedTimer.Tick += OnRelatedTimerTick;
         btnRelatedRefresh.Click += OnRelatedRefreshClick;
@@ -150,7 +183,7 @@ public partial class GardenView : UserControl
         var toolbar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = canManage ? 4 : 2,
+            ColumnCount = 2 + (isGlobalAdmin ? 1 : 0) + (canManage ? 1 : 0),
             RowCount = 1,
             BackColor = AppColors.Card,
             Margin = Padding.Empty
@@ -159,11 +192,10 @@ public partial class GardenView : UserControl
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         toolbar.Controls.Add(searchBox, 0, 0);
         AddToolbarButton(toolbar, btnRefresh, 1);
+        int nextButtonColumn = 2;
+        if (isGlobalAdmin) AddToolbarButton(toolbar, btnAdd, nextButtonColumn++);
         if (canManage)
-        {
-            AddToolbarButton(toolbar, btnAdd, 2);
-            AddToolbarButton(toolbar, btnEdit, 3);
-        }
+            AddToolbarButton(toolbar, btnEdit, nextButtonColumn);
 
         lblListNotice.Margin = new Padding(0, 0, 0, 8);
         listPane.Grid.Columns[0].FillWeight = 45;
@@ -238,6 +270,621 @@ public partial class GardenView : UserControl
         return root;
     }
 
+    private Control BuildTechnicianTab()
+    {
+        technicianGardenCard = new CardPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(18),
+            Margin = new Padding(0, 0, 12, 0)
+        };
+        var gardenDetails = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 9,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        int smallLineHeight = MeasureLineHeight(AppFonts.Small);
+        gardenDetails.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, smallLineHeight + 4));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Absolute, smallLineHeight + 4));
+        gardenDetails.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        technicianGardenName = new Label
+        {
+            Text = "Đang tải nhà kính...",
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            Font = AppFonts.CardTitle,
+            ForeColor = AppColors.TextPrimary,
+            Margin = new Padding(0, 4, 0, 4)
+        };
+        technicianGardenLocation = new Label
+        {
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            Font = AppFonts.Body,
+            ForeColor = AppColors.TextMuted,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+        technicianManagerName = new Label
+        {
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            Font = AppFonts.Body,
+            ForeColor = AppColors.TextPrimary,
+            Margin = new Padding(0, 2, 0, 0)
+        };
+        technicianManagerEmailHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        technicianManagerPhoneHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        gardenDetails.Controls.Add(new Label
+        {
+            Text = "NHÀ KÍNH ĐƯỢC GIAO",
+            AutoSize = true,
+            Font = AppFonts.Small,
+            ForeColor = AppColors.TextMuted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = Padding.Empty
+        }, 0, 0);
+        gardenDetails.Controls.Add(technicianGardenName, 0, 1);
+        gardenDetails.Controls.Add(technicianGardenLocation, 0, 2);
+        gardenDetails.Controls.Add(new Label
+        {
+            Text = "Người quản lý",
+            AutoSize = true,
+            Font = AppFonts.Small,
+            ForeColor = AppColors.TextMuted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = Padding.Empty
+        }, 0, 4);
+        gardenDetails.Controls.Add(technicianManagerName, 0, 5);
+        gardenDetails.Controls.Add(technicianManagerEmailHost, 0, 6);
+        gardenDetails.Controls.Add(technicianManagerPhoneHost, 0, 7);
+        technicianGardenCard.Controls.Add(gardenDetails);
+
+        technicianRosterCard = new CardPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16),
+            Margin = Padding.Empty
+        };
+        var rosterLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        rosterLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rosterLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        rosterLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var rosterHeader = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        rosterHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rosterHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        rosterHeader.Controls.Add(new Label
+        {
+            Text = "Đồng nghiệp",
+            Dock = DockStyle.Fill,
+            Font = AppFonts.CardTitle,
+            ForeColor = AppColors.TextPrimary,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = Padding.Empty
+        }, 0, 0);
+        technicianColleagueCount = new Label
+        {
+            Text = "0 người",
+            Dock = DockStyle.Fill,
+            Font = AppFonts.Small,
+            ForeColor = AppColors.TextMuted,
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(8, 0, 0, 0)
+        };
+        rosterHeader.Controls.Add(technicianColleagueCount, 1, 0);
+        rosterLayout.Controls.Add(rosterHeader, 0, 0);
+
+        var rosterBody = new Panel { Dock = DockStyle.Fill, BackColor = AppColors.Card };
+        technicianRows = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            BackColor = AppColors.Card,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Padding = new Padding(0, 4, 0, 4),
+            Margin = Padding.Empty,
+            Visible = false
+        };
+        technicianRows.SizeChanged += OnTechnicianRowsResize;
+        technicianStatePanel = new Panel { Dock = DockStyle.Fill, BackColor = AppColors.Card };
+        var stateLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        stateLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        stateLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        stateLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        technicianStateLabel = new Label
+        {
+            Text = "Đang tải đồng nghiệp...",
+            Dock = DockStyle.Fill,
+            Font = AppFonts.Body,
+            ForeColor = AppColors.TextMuted,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Padding = new Padding(12),
+            Margin = Padding.Empty
+        };
+        btnTechnicianRetry = new AppButton
+        {
+            Text = "Thử lại",
+            Kind = ButtonKind.Secondary,
+            Width = 110,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, 0, 12),
+            Visible = false
+        };
+        var retryHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 48,
+            BackColor = AppColors.Card,
+            Margin = Padding.Empty
+        };
+        retryHost.Controls.Add(btnTechnicianRetry);
+        retryHost.Resize += (_, _) =>
+            btnTechnicianRetry.Location = new Point((retryHost.ClientSize.Width - btnTechnicianRetry.Width) / 2, 0);
+        stateLayout.Controls.Add(technicianStateLabel, 0, 0);
+        stateLayout.Controls.Add(retryHost, 0, 1);
+        technicianStatePanel.Controls.Add(stateLayout);
+        rosterBody.Controls.Add(technicianRows);
+        rosterBody.Controls.Add(technicianStatePanel);
+        rosterLayout.Controls.Add(rosterBody, 0, 1);
+        technicianRosterCard.Controls.Add(rosterLayout);
+
+        technicianLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppColors.Background,
+            Margin = Padding.Empty
+        };
+        technicianLayout.Resize += OnTechnicianLayoutResize;
+        ApplyTechnicianLayout();
+        return technicianLayout;
+    }
+
+    private void OnTechnicianLayoutResize(object? sender, EventArgs e) => ApplyTechnicianLayout();
+
+    private void ApplyTechnicianLayout()
+    {
+        bool stacked = technicianLayout.ClientSize.Width < 900;
+        if (technicianStacked == stacked) return;
+        technicianStacked = stacked;
+        technicianLayout.SuspendLayout();
+        technicianLayout.Controls.Clear();
+        technicianLayout.ColumnStyles.Clear();
+        technicianLayout.RowStyles.Clear();
+        if (stacked)
+        {
+            technicianLayout.ColumnCount = 1;
+            technicianLayout.RowCount = 2;
+            technicianLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            technicianLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 232));
+            technicianLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            technicianGardenCard.Margin = new Padding(0, 0, 0, 12);
+            technicianLayout.Controls.Add(technicianGardenCard, 0, 0);
+            technicianLayout.Controls.Add(technicianRosterCard, 0, 1);
+        }
+        else
+        {
+            technicianLayout.ColumnCount = 2;
+            technicianLayout.RowCount = 1;
+            technicianLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+            technicianLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
+            technicianLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            technicianGardenCard.Margin = new Padding(0, 0, 12, 0);
+            technicianLayout.Controls.Add(technicianGardenCard, 0, 0);
+            technicianLayout.Controls.Add(technicianRosterCard, 1, 0);
+        }
+        technicianLayout.ResumeLayout(true);
+    }
+
+    private static Label CreateTechnicianLabel(string text, Font font, Color color) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Font = font,
+        ForeColor = color,
+        Margin = new Padding(0, 2, 0, 2)
+    };
+
+    private static int MeasureLineHeight(Font font) =>
+        Math.Max(18, TextRenderer.MeasureText("Ag", font, Size.Empty, TextFormatFlags.SingleLine).Height + 4);
+
+    private Control BuildTechnicianRow(GardenStaffItem person)
+    {
+        var nameFont = new Font(AppFonts.Body, FontStyle.Bold);
+        int nameRowHeight = MeasureLineHeight(nameFont) + 2;
+        int roleRowHeight = MeasureLineHeight(AppFonts.Small) + 2;
+        int emailRowHeight = MeasureLineHeight(AppFonts.Small) + 4;
+        int rowHeight = nameRowHeight + roleRowHeight + emailRowHeight + 16 + 1;
+
+        var rowHost = new Panel
+        {
+            Height = rowHeight,
+            Width = Math.Max(0, technicianRows.ClientSize.Width - 12),
+            BackColor = AppColors.Border,
+            Padding = new Padding(0, 0, 0, 1),
+            Margin = new Padding(0, 0, 0, 1)
+        };
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = AppColors.Card,
+            Padding = new Padding(4, 8, 4, 8),
+            Margin = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 138));
+        var avatarHost = new Panel { Dock = DockStyle.Fill, BackColor = AppColors.Card };
+        var initials = GetInitials(person.HoTen);
+        var avatar = new Panel
+        {
+            Size = new Size(36, 36),
+            BackColor = AppColors.Highlight
+        };
+        avatar.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(AppColors.Highlight);
+            e.Graphics.FillEllipse(brush, 0, 0, avatar.Width - 1, avatar.Height - 1);
+            TextRenderer.DrawText(e.Graphics, initials, AppFonts.Small, avatar.ClientRectangle,
+                AppColors.PrimaryHover, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        };
+        avatarHost.Controls.Add(avatar);
+        avatarHost.Resize += (_, _) =>
+            avatar.Location = new Point((avatarHost.ClientSize.Width - avatar.Width) / 2,
+                (avatarHost.ClientSize.Height - avatar.Height) / 2);
+
+        var details = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = AppColors.Card,
+            Margin = new Padding(4, 0, 4, 0)
+        };
+        details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, nameRowHeight));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, roleRowHeight));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, emailRowHeight));
+        var name = CreateTechnicianLabel(person.HoTen, nameFont, AppColors.TextPrimary);
+        name.AutoSize = false;
+        name.AutoEllipsis = true;
+        name.Dock = DockStyle.Fill;
+        name.TextAlign = ContentAlignment.MiddleLeft;
+        name.Margin = new Padding(0, 1, 0, 1);
+        var role = CreateTechnicianLabel(person.VaiTro.ToDisplayName(), AppFonts.Small, AppColors.TextMuted);
+        role.AutoSize = false;
+        role.AutoEllipsis = true;
+        role.Dock = DockStyle.Fill;
+        role.TextAlign = ContentAlignment.MiddleLeft;
+        role.Margin = new Padding(0, 1, 0, 1);
+        Control email = CreateContactControl(person.Email, BuildEmailUri(person.Email), "Chưa có email");
+        email.Dock = DockStyle.Fill;
+        details.Controls.Add(name, 0, 0);
+        details.Controls.Add(role, 0, 1);
+        details.Controls.Add(email, 0, 2);
+
+        Control phone = CreateContactControl(person.SoDienThoai, BuildPhoneUri(person.SoDienThoai), "Chưa có SĐT");
+        phone.Dock = DockStyle.Fill;
+        if (phone is LinkLabel phoneLink) phoneLink.TextAlign = ContentAlignment.MiddleRight;
+        else if (phone is Label phoneLabel) phoneLabel.TextAlign = ContentAlignment.MiddleRight;
+
+        row.Controls.Add(avatarHost, 0, 0);
+        row.Controls.Add(details, 1, 0);
+        row.Controls.Add(phone, 2, 0);
+        rowHost.Controls.Add(row);
+        return rowHost;
+    }
+
+    private Control CreateContactControl(string? value, string? uri, string missingText)
+    {
+        string text = string.IsNullOrWhiteSpace(value) ? missingText : value.Trim();
+        if (uri is null)
+            return new Label
+            {
+                Text = text,
+                AutoEllipsis = true,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = AppFonts.Small,
+                ForeColor = AppColors.TextMuted,
+                Margin = new Padding(0, 1, 0, 1)
+            };
+
+        var link = new LinkLabel
+        {
+            Text = text,
+            Tag = uri,
+            AutoEllipsis = true,
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = AppFonts.Small,
+            ForeColor = AppColors.TextSecondary,
+            LinkColor = AppColors.TextSecondary,
+            ActiveLinkColor = AppColors.PrimaryHover,
+            VisitedLinkColor = AppColors.TextSecondary,
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            Margin = new Padding(0, 1, 0, 1)
+        };
+        link.LinkClicked += OnTechnicianContactClick;
+        return link;
+    }
+
+    private void ClearContactHost(Panel host)
+    {
+        while (host.Controls.Count > 0)
+        {
+            Control control = host.Controls[0];
+            host.Controls.RemoveAt(0);
+            control.Dispose();
+        }
+    }
+
+    private void SetContactHost(Panel host, string? value, string? uri, string missingText)
+    {
+        ClearContactHost(host);
+        Control contact = CreateContactControl(value, uri, missingText);
+        contact.Dock = DockStyle.Fill;
+        host.Controls.Add(contact);
+    }
+
+    private static string GetInitials(string name)
+    {
+        string[] parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return "?";
+        return parts.Length == 1
+            ? parts[0][0].ToString().ToUpperInvariant()
+            : string.Concat(char.ToUpperInvariant(parts[0][0]), char.ToUpperInvariant(parts[^1][0]));
+    }
+
+    private static string? BuildEmailUri(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return null;
+        string value = email.Trim();
+        try
+        {
+            var address = new MailAddress(value);
+            return string.Equals(address.Address, value, StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate("mailto:" + address.Address, UriKind.Absolute, out Uri? uri)
+                ? uri.AbsoluteUri
+                : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static string? BuildPhoneUri(string? phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) return null;
+        var normalized = new StringBuilder(phone.Length);
+        foreach (char character in phone)
+        {
+            if (char.IsDigit(character)) normalized.Append(character);
+            else if (character == '+' && normalized.Length == 0) normalized.Append(character);
+        }
+        int digitCount = normalized.Length - (normalized.Length > 0 && normalized[0] == '+' ? 1 : 0);
+        return digitCount is >= 7 and <= 15 ? "tel:" + normalized : null;
+    }
+
+    private void OnTechnicianContactClick(object? sender, LinkLabelLinkClickedEventArgs e)
+    {
+        if (sender is not LinkLabel { Tag: string value }
+            || !Uri.TryCreate(value, UriKind.Absolute, out Uri? uri)
+            || uri.Scheme is not ("mailto" or "tel"))
+        {
+            MessageBox.Show(FindForm(), "Thông tin liên hệ không hợp lệ.", Constants.AppName,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(FindForm(), "Windows không tìm thấy ứng dụng để mở liên hệ này."
+                + Environment.NewLine + ex.Message,
+                Constants.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async void OnTechnicianViewLoad(object? sender, EventArgs e)
+    {
+        if (LicenseManager.UsageMode == LicenseUsageMode.Designtime) return;
+        await LoadTechnicianPageAsync();
+    }
+
+    private async void OnTechnicianRetryClick(object? sender, EventArgs e) =>
+        await LoadTechnicianPageAsync();
+
+    private async Task LoadTechnicianPageAsync()
+    {
+        if (disposed) return;
+        technicianCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        technicianCts = cts;
+        int version = ++technicianVersion;
+        technicianGardenName.Text = "Đang tải nhà kính...";
+        technicianGardenLocation.Text = string.Empty;
+        technicianManagerName.Text = string.Empty;
+        ClearContactHost(technicianManagerEmailHost);
+        ClearContactHost(technicianManagerPhoneHost);
+        technicianColleagueCount.Text = "—";
+        SetTechnicianRosterState("Đang tải đồng nghiệp...", AppColors.TextMuted, false);
+
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải nhà kính và đồng nghiệp...");
+        try
+        {
+            Result<IReadOnlyList<GardenDto>> gardenResult =
+                await service.GetGardensAsync(cancellationToken: cts.Token);
+            if (!IsTechnicianRequestCurrent(version)) return;
+            if (gardenResult.IsFailure)
+            {
+                bool unassigned = gardenResult.ErrorKind == ResultErrorKind.GreenhouseNotAssigned;
+                technicianGardenName.Text = unassigned ? "Chưa được phân công nhà kính" : "Không tải được nhà kính";
+                technicianGardenLocation.Text = string.Empty;
+                technicianManagerName.Text = string.Empty;
+                ClearContactHost(technicianManagerEmailHost);
+                ClearContactHost(technicianManagerPhoneHost);
+                string message = unassigned
+                    ? "Bạn chưa được phân công nhà kính. Liên hệ quản trị viên để được phân công."
+                    : gardenResult.Message;
+                SetTechnicianRosterState(message, unassigned ? AppColors.TextMuted : AppColors.Error, true);
+                return;
+            }
+
+            IReadOnlyList<GardenDto> gardens = gardenResult.Data ?? Array.Empty<GardenDto>();
+            if (gardens.Count != 1)
+            {
+                technicianGardenName.Text = "Không xác định được nhà kính";
+                technicianGardenLocation.Text = string.Empty;
+                technicianManagerName.Text = string.Empty;
+                ClearContactHost(technicianManagerEmailHost);
+                ClearContactHost(technicianManagerPhoneHost);
+                SetTechnicianRosterState(gardens.Count == 0
+                    ? "Không tìm thấy nhà kính được phân công. Hãy làm mới hoặc liên hệ quản trị viên."
+                    : "Không thể xác định duy nhất nhà kính được phân công. Hãy liên hệ quản trị viên.",
+                    AppColors.Error, true);
+                return;
+            }
+
+            GardenDto garden = gardens[0];
+            technicianGardenName.Text = garden.TenNhaKinh;
+            technicianGardenLocation.Text = string.IsNullOrWhiteSpace(garden.ViTri)
+                ? "Nhà kính #" + garden.NhaKinhID
+                : garden.ViTri + "  ·  Nhà kính #" + garden.NhaKinhID;
+            if (string.IsNullOrWhiteSpace(garden.TenNguoiQuanLy))
+            {
+                technicianManagerName.Text = "Chưa chỉ định";
+                ClearContactHost(technicianManagerEmailHost);
+                ClearContactHost(technicianManagerPhoneHost);
+            }
+            else
+            {
+                technicianManagerName.Text = garden.TenNguoiQuanLy;
+                SetContactHost(technicianManagerEmailHost, garden.EmailNguoiQuanLy,
+                    BuildEmailUri(garden.EmailNguoiQuanLy), "Chưa có email");
+                SetContactHost(technicianManagerPhoneHost, garden.SoDienThoaiNguoiQuanLy,
+                    BuildPhoneUri(garden.SoDienThoaiNguoiQuanLy), "Chưa có SĐT");
+            }
+
+            Result<IReadOnlyList<GardenStaffItem>> colleagueResult =
+                await service.GetTechnicianColleaguesAsync(
+                    garden.NhaKinhID, 1, RelatedPageSize, cts.Token);
+            if (!IsTechnicianRequestCurrent(version)) return;
+            if (colleagueResult.IsFailure)
+            {
+                SetTechnicianRosterState(colleagueResult.Message, AppColors.Error, true);
+                return;
+            }
+
+            ShowTechnicianColleagues(colleagueResult.Data ?? Array.Empty<GardenStaffItem>());
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer refresh or disposal superseded this request.
+        }
+        finally
+        {
+            if (ReferenceEquals(technicianCts, cts)) technicianCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private bool IsTechnicianRequestCurrent(int version) =>
+        !disposed && version == technicianVersion;
+
+    private void SetTechnicianRosterState(string text, Color color, bool showRetry)
+    {
+        technicianStateLabel.Text = text;
+        technicianStateLabel.ForeColor = color;
+        technicianColleagueCount.Text = "—";
+        btnTechnicianRetry.Visible = showRetry;
+        technicianRows.Visible = false;
+        technicianStatePanel.Visible = true;
+    }
+
+    private void ShowTechnicianColleagues(IReadOnlyList<GardenStaffItem> colleagues)
+    {
+        while (technicianRows.Controls.Count > 0)
+        {
+            Control row = technicianRows.Controls[0];
+            technicianRows.Controls.RemoveAt(0);
+            row.Dispose();
+        }
+
+        technicianColleagueCount.Text = colleagues.Count + " người";
+        if (colleagues.Count == 0)
+        {
+            SetTechnicianRosterState("Chưa có đồng nghiệp kỹ thuật viên khác được phân công nhà kính này.",
+                AppColors.TextMuted, false);
+            technicianColleagueCount.Text = "0 người";
+            return;
+        }
+
+        foreach (GardenStaffItem colleague in colleagues)
+            technicianRows.Controls.Add(BuildTechnicianRow(colleague));
+        OnTechnicianRowsResize(technicianRows, EventArgs.Empty);
+        technicianStatePanel.Visible = false;
+        technicianRows.Visible = true;
+    }
+
+    private void OnTechnicianRowsResize(object? sender, EventArgs e)
+    {
+        if (technicianRows is null) return;
+        int width = Math.Max(220, technicianRows.ClientSize.Width - 12);
+        foreach (Control row in technicianRows.Controls) row.Width = width;
+    }
+
     private static Label CreateNoticeLabel() => new()
     {
         Dock = DockStyle.Top,
@@ -284,8 +931,14 @@ public partial class GardenView : UserControl
     /// <summary>Được Dashboard gọi khi quay lại trang sau thay đổi từ Nhân viên.</summary>
     public async Task RefreshAsync()
     {
+        if (AppSession.IsTechnician)
+        {
+            await LoadTechnicianPageAsync();
+            return;
+        }
+
         await LoadGardensAsync();
-        if (disposed) return;
+        if (disposed || !isGlobalAdmin) return;
         // LoadGardensAsync giữ nhóm liên quan nếu ID không đổi; phân công có thể đã đổi ở Nhân viên.
         CancelRelated();
         relatedGardenId = null;
@@ -327,6 +980,7 @@ public partial class GardenView : UserControl
     private async Task LoadGardensAsync(int? preferId = null)
     {
         if (disposed) return;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải danh sách nhà kính...");
         listCts?.Cancel();
         var cts = new CancellationTokenSource();
         listCts = cts;
@@ -403,9 +1057,9 @@ public partial class GardenView : UserControl
     private string EmptyListMessage(string keyword)
     {
         if (keyword.Length > 0) return "Không tìm thấy nhà kính phù hợp với từ khóa.";
-        return canManage
+        return isGlobalAdmin
             ? "Chưa có nhà kính nào. Chọn \"Thêm nhà kính\" để tạo mới."
-            : "Chưa có nhà kính nào trong phạm vi của bạn.";
+            : "Chưa có nhà kính nào.";
     }
 
     private void SetListLoading(bool loading)
@@ -417,8 +1071,10 @@ public partial class GardenView : UserControl
 
     private void UpdateListButtons()
     {
-        btnAdd.Enabled = canManage && !listLoading;
-        btnEdit.Enabled = canManage && !listLoading && selected is not null;
+        btnAdd.Enabled = isGlobalAdmin && !listLoading && selected is null;
+        bool canEditSelected = selected is not null
+            && (isGlobalAdmin || (isScopedAdmin && selected.NhaKinhID == AppSession.CurrentUser?.NhaKinhID));
+        btnEdit.Enabled = canManage && !listLoading && canEditSelected;
     }
 
     private void OnListSelectionChanged(object? sender, EventArgs e)
@@ -433,6 +1089,7 @@ public partial class GardenView : UserControl
         bool sameGarden = next is not null && selected is not null && next.NhaKinhID == selected.NhaKinhID;
         selected = next;
         UpdateListButtons();
+        if (!isGlobalAdmin) return;
         UpdateRelatedHeader();
         if (sameGarden) return; // cùng nhà kính (ví dụ sau khi làm mới/sửa tên): giữ dữ liệu liên quan
 
@@ -447,14 +1104,31 @@ public partial class GardenView : UserControl
         }
     }
 
-    private void OnListCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
+    private async void OnListCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
     {
-        if (e.RowIndex >= 0 && btnEdit.Enabled) OnEditClick(sender, EventArgs.Empty);
+        if (disposed || listLoading || e.RowIndex < 0
+            || listPane.Grid.Rows[e.RowIndex].Tag is not GardenDto garden)
+            return;
+
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải chi tiết nhà kính...");
+        Result<GardenDto> result = await service.GetGardenAsync(garden.NhaKinhID);
+        if (disposed) return;
+        GardenDto? detail = result.Data;
+        if (result.IsFailure || detail is null)
+        {
+            Warn(string.IsNullOrWhiteSpace(result.Message)
+                ? "Không thể tải chi tiết nhà kính. Vui lòng thử lại."
+                : result.Message);
+            return;
+        }
+
+        using var dialog = new GardenDetailsDialog(detail);
+        dialog.ShowDialog(FindForm());
     }
 
     private void OnAddClick(object? sender, EventArgs e)
     {
-        if (listLoading) return;
+        if (listLoading || !isGlobalAdmin) return;
         OpenGardenDialog(null);
     }
 
@@ -466,7 +1140,9 @@ public partial class GardenView : UserControl
 
     private async void OpenGardenDialog(int? greenhouseId)
     {
-        if (!AuthorizationService.HasPermission(Permission.ManageGreenhouses))
+        if (!AuthorizationService.HasPermission(Permission.ManageGreenhouses)
+            || (greenhouseId is null && !isGlobalAdmin)
+            || (greenhouseId is int id && !AuthorizationService.CanAccessGreenhouse(id)))
         {
             Warn("Bạn không có quyền thực hiện thao tác này.");
             return;
@@ -475,7 +1151,9 @@ public partial class GardenView : UserControl
         string message = string.Empty;
         try
         {
-            using GardenDialog dialog = greenhouseId is int id ? new GardenDialog(id) : new GardenDialog();
+            using GardenDialog dialog = greenhouseId.HasValue
+                ? new GardenDialog(greenhouseId.Value)
+                : new GardenDialog();
             if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return; // Hủy: không đổi gì
             savedId = dialog.SavedGardenId;
             message = dialog.SuccessMessage;
@@ -582,6 +1260,7 @@ public partial class GardenView : UserControl
     private async Task LoadGroupAsync(RelatedKind kind)
     {
         if (relatedGardenId is not int gardenId || relatedCts is null) return;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang tải thông tin liên quan...");
         CancellationToken ct = relatedCts.Token;
         int version = relatedVersion;
         RelatedGroup group = GroupFor(kind);
@@ -766,6 +1445,7 @@ public partial class GardenView : UserControl
             Constants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (confirm != DialogResult.Yes) return;
 
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang gỡ phân công kỹ thuật viên...");
         assignBusy = true;
         UpdateAssignButtons();
         ShowNotice(lblRelatedNotice, "Đang gỡ phân công...", true);
@@ -829,6 +1509,7 @@ public partial class GardenView : UserControl
         listCts?.Cancel();
         relatedCts?.Cancel();
         assignCts?.Cancel();
+        technicianCts?.Cancel();
 
         searchBox.SearchTextChanged -= OnSearchTextChanged;
         searchTimer.Tick -= OnSearchTimerTick;
@@ -836,7 +1517,7 @@ public partial class GardenView : UserControl
         btnAdd.Click -= OnAddClick;
         btnEdit.Click -= OnEditClick;
         listPane.Grid.SelectionChanged -= OnListSelectionChanged;
-        listPane.Grid.CellDoubleClick -= OnListCellDoubleClick;
+        if (isScopedAdmin) listPane.Grid.CellDoubleClick -= OnListCellDoubleClick;
         listPane.RetryClicked -= OnListRetry;
         relatedTimer.Tick -= OnRelatedTimerTick;
         btnRelatedRefresh.Click -= OnRelatedRefreshClick;
@@ -846,12 +1527,15 @@ public partial class GardenView : UserControl
         foreach (RelatedGroup group in AllGroups()) group.Pane.RetryClicked -= OnGroupRetry;
         if (tabs is not null) tabs.SelectedIndexChanged -= OnTabChanged;
         Load -= OnViewLoad;
+        Load -= OnTechnicianViewLoad;
+        if (btnTechnicianRetry is not null) btnTechnicianRetry.Click -= OnTechnicianRetryClick;
 
         searchTimer.Dispose();
         relatedTimer.Dispose();
         listCts = null;
         relatedCts = null;
         assignCts = null;
+        technicianCts = null;
     }
 
     // ================================================================ nhóm dữ liệu liên quan
@@ -949,6 +1633,7 @@ internal sealed class DataPane : Panel
     {
         Grid = ViewLayout.Grid(columns);
         Grid.Dock = DockStyle.Fill;
+        Grid.ToggleSelectionOnClick = true;
         retryHost.Controls.Add(retry);
         retryHost.Resize += OnRetryHostResize;
         retry.Click += OnRetryClick;

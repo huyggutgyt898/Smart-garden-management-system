@@ -751,6 +751,7 @@ namespace SmartFarm.Features.AI.Views
             }
 
             _isSending = true;
+            using var busy = SmartFarm.Core.Common.AppBusyIndicator.Begin("Đang chờ trợ lý AI trả lời...");
 
             _chatCts = new CancellationTokenSource();
 
@@ -805,6 +806,11 @@ namespace SmartFarm.Features.AI.Views
             }
             catch (Exception ex)
             {
+                await AiHistoryService.LogChatAsync(
+                    question,
+                    "Lỗi kết nối AI: " + ex.Message,
+                    explicitFunctionType);
+
                 if (!IsDisposed)
                 {
                     AddMessage(

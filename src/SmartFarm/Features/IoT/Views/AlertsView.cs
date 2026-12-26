@@ -18,10 +18,14 @@ namespace SmartFarm.Features.IoT.Views;
 
 public sealed class AlertsView : UserControl
 {
+    public static event Action<long>? AlertsChanged;
+
+    public static void NotifyAlertsChanged(long greenhouseId) =>
+        AlertsChanged?.Invoke(greenhouseId);
+
     private readonly AlertRepository repository = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ComboBox cboStatusFilter;
-    private readonly AppButton btnAdd;
     private readonly AppButton btnEdit;
     private readonly AppButton btnRefresh;
     private readonly Label lblStatus;
@@ -33,10 +37,14 @@ public sealed class AlertsView : UserControl
     private IReadOnlyList<string> allowedStatuses = Array.Empty<string>();
     private bool hasLoaded;
     private bool isBusy;
+    private bool pendingReload;
+    private bool pendingCheckThreshold;
+    private BusyOperation? busyOperation;
 
     public AlertsView()
     {
         FeaturePage.Demand(Permission.ViewDashboard);
+        SuspendLayout();
         BackColor = AppColors.Background;
         Dock = DockStyle.Fill;
 
@@ -49,13 +57,16 @@ public sealed class AlertsView : UserControl
             BackColor = AppColors.Background
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        layout.Controls.Add(FeaturePage.Header(
+        Control header = FeaturePage.Header(
             "Cảnh báo",
-            "Theo dõi, tự động ghi nhận vượt ngưỡng và cập nhật trạng thái cảnh báo trong nhà kính."), 0, 0);
+            "Theo dõi, tự động ghi nhận vượt ngưỡng và cập nhật trạng thái cảnh báo trong nhà kính.");
+        header.Dock = DockStyle.Fill;
+        header.Margin = new Padding(0, 0, 0, 8);
+        layout.Controls.Add(header, 0, 0);
 
         var toolbar = new TableLayoutPanel
         {
@@ -116,20 +127,10 @@ public sealed class AlertsView : UserControl
             Margin = Padding.Empty
         };
 
-        btnAdd = new AppButton
-        {
-            Text = "Thêm cảnh báo",
-            Kind = ButtonKind.Primary,
-            Width = 140,
-            Height = 38,
-            Margin = new Padding(8, 4, 0, 0)
-        };
-        btnAdd.Click += async (_, _) => await CreateAlertAsync();
-
         btnEdit = new AppButton
         {
             Text = "Sửa cảnh báo",
-            Kind = ButtonKind.Secondary,
+            Kind = ButtonKind.Primary,
             Width = 132,
             Height = 38,
             Enabled = false,
@@ -145,9 +146,8 @@ public sealed class AlertsView : UserControl
             Height = 38,
             Margin = new Padding(0, 4, 0, 0)
         };
-        btnRefresh.Click += async (_, _) => await ReloadAsync();
+        btnRefresh.Click += async (_, _) => await ReloadAsync(checkThreshold: true);
 
-        rightBar.Controls.Add(btnAdd);
         rightBar.Controls.Add(btnEdit);
         rightBar.Controls.Add(btnRefresh);
 
@@ -162,40 +162,72 @@ public sealed class AlertsView : UserControl
             "Ngưỡng cho phép",
             "Mức độ",
             "Trạng thái",
-            "Thời gian tạo");
+            "Thời gian tạo",
+            "Người xử lý",
+            "Thời gian xử lý");
         grid.ReadOnly = true;
         grid.AllowUserToAddRows = false;
         grid.AllowUserToDeleteRows = false;
         grid.MultiSelect = false;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        grid.SelectionChanged += (_, _) => btnEdit.Enabled = !isBusy && GetSelectedAlert() is not null;
-        grid.CellDoubleClick += async (_, e) =>
-        {
-            if (e.RowIndex >= 0 && !isBusy)
-                await EditSelectedAlertAsync();
-        };
+        grid.ToggleSelectionOnClick = true;
+        grid.SelectionChanged += (_, _) => UpdateActionButtons();
 
         var card = new CardPanel { Dock = DockStyle.Fill, Padding = new Padding(14), Margin = Padding.Empty };
         card.Controls.Add(grid);
         layout.Controls.Add(card, 0, 2);
         Controls.Add(layout);
+        ResumeLayout(true);
 
+        void OnAlertsChanged(long greenhouseId)
+        {
+            if (IsDisposed || lifetime.IsCancellationRequested) return;
+            if (AppSession.CurrentGreenhouseId is not int currentId || currentId != greenhouseId) return;
+            if (IsHandleCreated)
+            {
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && !lifetime.IsCancellationRequested)
+                        _ = ReloadAsync(checkThreshold: true);
+                });
+            }
+            else if (Visible)
+            {
+                _ = ReloadAsync(checkThreshold: true);
+            }
+        }
+
+        AlertsChanged += OnAlertsChanged;
+        Load += async (_, _) =>
+        {
+            if (!hasLoaded && Visible && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
+                await ReloadAsync(checkThreshold: true);
+        };
         VisibleChanged += (_, _) =>
         {
-            if (Visible && !hasLoaded && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
-                _ = ReloadAsync();
+            if (Visible && LicenseManager.UsageMode != LicenseUsageMode.Designtime)
+                _ = ReloadAsync(checkThreshold: true);
         };
-        Disposed += (_, _) => lifetime.Cancel();
+        Disposed += (_, _) =>
+        {
+            AlertsChanged -= OnAlertsChanged;
+            lifetime.Cancel();
+        };
     }
 
-    private async Task ReloadAsync()
+    private async Task ReloadAsync(bool checkThreshold = false)
     {
-        if (isBusy || IsDisposed) return;
+        if (IsDisposed) return;
+        if (isBusy)
+        {
+            pendingReload = true;
+            pendingCheckThreshold |= checkThreshold;
+            return;
+        }
         if (AppSession.CurrentGreenhouseId is not int greenhouseId)
         {
             lblStatus.Text = "Tài khoản chưa được phân công nhà kính.";
             lblStatus.ForeColor = AppColors.Error;
-            btnAdd.Enabled = false;
             btnEdit.Enabled = false;
             return;
         }
@@ -205,17 +237,20 @@ public sealed class AlertsView : UserControl
         {
             int autoCreated = 0;
             string? syncWarning = null;
-            try
+            if (checkThreshold)
             {
-                autoCreated = await repository.SyncThresholdAlertsAsync(greenhouseId, lifetime.Token);
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception syncEx)
-            {
-                syncWarning = syncEx.Message;
+                try
+                {
+                    autoCreated = await repository.SyncThresholdAlertsAsync(greenhouseId, lifetime.Token);
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception syncEx)
+                {
+                    syncWarning = syncEx.Message;
+                }
             }
 
             (allowedSeverities, allowedStatuses) = await repository.GetAllowedChoicesAsync(lifetime.Token);
@@ -254,52 +289,13 @@ public sealed class AlertsView : UserControl
         finally
         {
             SetBusy(false);
-        }
-    }
-
-    private async Task CreateAlertAsync()
-    {
-        if (isBusy || AppSession.CurrentGreenhouseId is not int greenhouseId) return;
-
-        if (sensors.Count == 0)
-        {
-            try { sensors = await repository.GetSensorsAsync(greenhouseId, lifetime.Token); }
-            catch (Exception ex)
+            if (pendingReload && !IsDisposed && !lifetime.IsCancellationRequested)
             {
-                MessageBox.Show(FindForm(), "Không tải được danh sách cảm biến: " + ex.Message,
-                    "Lỗi dữ liệu", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                bool shouldCheck = pendingCheckThreshold;
+                pendingReload = false;
+                pendingCheckThreshold = false;
+                _ = ReloadAsync(shouldCheck);
             }
-        }
-
-        if (sensors.Count == 0)
-        {
-            MessageBox.Show(FindForm(), "Nhà kính hiện chưa có cảm biến nào để tạo cảnh báo.",
-                "Chưa có cảm biến", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        using var dialog = new AlertDialog(sensors, null, allowedSeverities, allowedStatuses);
-        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
-
-        SetBusy(true, "Đang lưu cảnh báo mới...");
-        try
-        {
-            await repository.CreateAlertAsync(
-                greenhouseId,
-                dialog.SelectedSensorId,
-                dialog.MeasuredValue,
-                dialog.SelectedSeverity,
-                dialog.SelectedStatus,
-                lifetime.Token);
-            SetBusy(false);
-            await ReloadAsync();
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            MessageBox.Show(FindForm(), "Không thể tạo cảnh báo: " + ex.Message,
-                "Lỗi lưu dữ liệu", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -308,10 +304,20 @@ public sealed class AlertsView : UserControl
         if (isBusy || AppSession.CurrentGreenhouseId is not int greenhouseId) return;
         AlertRecord? selected = GetSelectedAlert();
         if (selected is null) return;
+        if (IsResolved(selected.Status))
+        {
+            MessageBox.Show(FindForm(), "Cảnh báo đã xử lý không thể chỉnh sửa.",
+                "Không thể sửa", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
 
         if (sensors.Count == 0)
         {
-            try { sensors = await repository.GetSensorsAsync(greenhouseId, lifetime.Token); }
+            try
+            {
+                using BusyOperation busy = AppBusyIndicator.Begin("Đang tải cảm biến...");
+                sensors = await repository.GetSensorsAsync(greenhouseId, lifetime.Token);
+            }
             catch (Exception ex)
             {
                 MessageBox.Show(FindForm(), "Không tải được danh sách cảm biến: " + ex.Message,
@@ -333,6 +339,7 @@ public sealed class AlertsView : UserControl
                 dialog.MeasuredValue,
                 dialog.SelectedSeverity,
                 dialog.SelectedStatus,
+                AppSession.CurrentUserId ?? throw new InvalidOperationException("Không xác định được người dùng hiện tại."),
                 lifetime.Token);
             SetBusy(false);
             await ReloadAsync();
@@ -357,6 +364,8 @@ public sealed class AlertsView : UserControl
             filtered = allAlerts.Where(a => IsResolved(a.Status));
 
         grid.Rows.Clear();
+        grid.ClearSelection();
+        grid.CurrentCell = null;
         var vi = CultureInfo.GetCultureInfo("vi-VN");
         foreach (AlertRecord alert in filtered)
         {
@@ -379,28 +388,48 @@ public sealed class AlertsView : UserControl
                 range,
                 DisplaySeverity(alert.Severity),
                 DisplayStatus(alert.Status),
-                alert.CreatedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm", vi));
+                alert.CreatedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm", vi),
+                string.IsNullOrWhiteSpace(alert.ProcessorName) ? "—" : alert.ProcessorName,
+                alert.ProcessedAt?.ToLocalTime().ToString("dd/MM/yyyy HH:mm", vi) ?? "—");
             grid.Rows[rowIndex].Tag = alert;
         }
 
-        btnEdit.Enabled = !isBusy && GetSelectedAlert() is not null;
+        UpdateActionButtons();
     }
 
     private AlertRecord? GetSelectedAlert() =>
-        grid.CurrentRow?.Tag as AlertRecord;
+        grid.SelectedRows.Count == 1 ? grid.SelectedRows[0].Tag as AlertRecord : null;
 
     private void SetBusy(bool busy, string? message = null)
     {
         isBusy = busy;
-        btnAdd.Enabled = !busy && AppSession.CurrentGreenhouseId.HasValue;
+        if (busy)
+        {
+            if (busyOperation is null)
+                busyOperation = AppBusyIndicator.Begin(message ?? "Đang xử lý cảnh báo...");
+            else if (message is not null)
+                busyOperation.Report(message);
+        }
+        else
+        {
+            BusyOperation? operation = busyOperation;
+            busyOperation = null;
+            operation?.Dispose();
+        }
         btnRefresh.Enabled = !busy;
         cboStatusFilter.Enabled = !busy;
-        btnEdit.Enabled = !busy && GetSelectedAlert() is not null;
         if (message is not null)
         {
             lblStatus.ForeColor = AppColors.TextMuted;
             lblStatus.Text = message;
         }
+        UpdateActionButtons();
+    }
+
+    private void UpdateActionButtons()
+    {
+        AlertRecord? selected = GetSelectedAlert();
+        btnEdit.Enabled = !isBusy && selected is not null && !IsResolved(selected.Status);
     }
 
     private static string SensorLabel(string type) => type switch
@@ -414,9 +443,11 @@ public sealed class AlertsView : UserControl
 
     private static string DisplaySeverity(string severity) => severity.Trim().ToLowerInvariant() switch
     {
+        "khan_cap" or "khẩn cấp" or "urgent" => "Khẩn cấp",
         "nghiem_trong" or "critical" => "Nghiêm trọng",
         "cao" or "high" => "Cao",
         "trung_binh" or "medium" => "Trung bình",
+        "canh_bao" or "warning" => "Cảnh báo",
         "thap" or "low" => "Thấp",
         _ => severity
     };

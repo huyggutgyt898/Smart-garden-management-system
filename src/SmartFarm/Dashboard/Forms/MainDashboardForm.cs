@@ -8,7 +8,6 @@ using SmartFarm.Core.Common;
 using SmartFarm.Dashboard.Services;
 using SmartFarm.Features.Auth.Forms;
 using SmartFarm.Features.Auth.Views;
-using SmartFarm.Features.Garden.Views;
 using SmartFarm.UI.Controls;
 using SmartFarm.UI.Helpers;
 
@@ -21,6 +20,8 @@ public partial class MainDashboardForm : Form
     private readonly DashboardServices services;
     private readonly CancellationTokenSource lifetime = new();
     private readonly System.Windows.Forms.Timer sessionTimer = new() { Interval = 15_000 };
+    private readonly System.Windows.Forms.Timer busyShowTimer = new() { Interval = 180 };
+    private AppLoadingOverlay? busyOverlay;
     private Task<bool>? pendingValidation;
     private bool closingSession;
     private bool resourcesReleased;
@@ -41,6 +42,13 @@ public partial class MainDashboardForm : Form
         InitializeComponent();
         if (designMode) return;
 
+        busyOverlay = new AppLoadingOverlay { Visible = false };
+        pnlContent.Controls.Add(busyOverlay);
+        pnlContent.Resize += PositionBusyOverlay;
+        PositionBusyOverlay(pnlContent, EventArgs.Empty);
+        busyShowTimer.Tick += OnBusyShowTimerTick;
+        AppBusyIndicator.Changed += OnBusyIndicatorChanged;
+
         DoubleBuffered = true;
         pnlSidebar.Navigate += Navigate;
         pnlSidebar.ChangePasswordRequested += ShowChangePasswordDialog;
@@ -57,10 +65,10 @@ public partial class MainDashboardForm : Form
     {
         // Yield để pendingValidation luôn được gán trước khi finally xóa, kể cả phiên đã kết thúc.
         await Task.Yield();
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang kiểm tra phiên đăng nhập...");
         try
         {
-            // Tắt UI trong khi chưa xác minh được quyền, kể cả khi kiểm tra định kỳ bị chậm.
-            pnlContent.Visible = false;
+            // Giữ nguyên trang hiện tại trong lúc xác thực để tránh nháy toàn bộ nội dung.
             pnlSidebar.Enabled = false;
             using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             checkTimeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -68,7 +76,6 @@ public partial class MainDashboardForm : Form
             if (IsDisposed || closingSession) return false;
             if (result.IsSuccess)
             {
-                pnlContent.Visible = true;
                 pnlSidebar.Enabled = true;
                 lblScope.Text = FeaturePage.ScopeDescription();
                 return true;
@@ -107,6 +114,7 @@ public partial class MainDashboardForm : Form
     private async void Navigate(string route)
     {
         int version = ++navigationVersion;
+        using BusyOperation busy = AppBusyIndicator.Begin("Đang mở chức năng...");
         if (!await CheckSessionAsync() || IsDisposed || version != navigationVersion) return;
         if (!AuthorizationService.CanAccess(route) || NavigationHelper.Find(route) is not NavigationItem page)
         {
@@ -115,24 +123,31 @@ public partial class MainDashboardForm : Form
         }
 
         bool reused = openedViews.TryGetValue(route, out UserControl? view);
-        if (!reused)
-        {
-            try { view = NavigationHelper.CreateView(route, services); }
-            catch (UnauthorizedAccessException) { DenyAccess(); return; }
-            catch (Exception) { MessageBox.Show(this, "Không thể mở chức năng. Hãy thử lại.", "SmartFarm", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-            if (view is null) return;
-            view.Dock = DockStyle.Fill;
-            view.Visible = false;
-            openedViews.Add(route, view);
-            pnlContent.Controls.Add(view);
-        }
-
         pnlContent.SuspendLayout();
         try
         {
-            // Giữ lại mỗi trang cho tới khi Dashboard đóng: không mất tab hoặc dữ liệu đang nhập.
-            foreach (UserControl opened in openedViews.Values)
-                if (!ReferenceEquals(opened, view)) opened.Visible = false;
+            if (!reused)
+            {
+                try { view = NavigationHelper.CreateView(route, services); }
+                catch (UnauthorizedAccessException) { DenyAccess(); return; }
+                catch (Exception)
+                {
+                    MessageBox.Show(this, "Không thể mở chức năng. Hãy thử lại.", "SmartFarm",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                if (view is null) return;
+                view.Dock = DockStyle.Fill;
+                view.Visible = false;
+                openedViews.Add(route, view);
+                pnlContent.Controls.Add(view);
+            }
+
+            if (!string.IsNullOrEmpty(currentRoute)
+                && openedViews.TryGetValue(currentRoute, out UserControl? previousView)
+                && !ReferenceEquals(previousView, view))
+                previousView.Visible = false;
+
             view!.Visible = true;
             view.BringToFront();
             currentRoute = route;
@@ -143,23 +158,57 @@ public partial class MainDashboardForm : Form
             Text = "SmartFarm - " + page.Title + " | " + user?.HoTen + " - " + user?.RoleDisplayName;
         }
         finally { pnlContent.ResumeLayout(true); }
-        // Trang đã mở phải đọc lại dữ liệu thật khi trở lại từ module còn lại.
-        if (reused)
-        {
-            try
-            {
-                if (view is MembersView members) await members.RefreshAsync();
-                else if (view is GardenView gardens) await gardens.RefreshAsync();
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception) { if (!IsDisposed) lblScope.Text = "Không thể làm mới dữ liệu. Hãy bấm Làm mới."; }
-        }
+        if (AppBusyIndicator.IsBusy)
+            busyOverlay?.BringToFront();
     }
 
     private void FitMinimumToWorkingArea()
     {
         var area = Screen.FromControl(this).WorkingArea;
         MinimumSize = new System.Drawing.Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+    }
+
+    private void PositionBusyOverlay(object? sender, EventArgs e)
+    {
+        if (busyOverlay is null) return;
+        busyOverlay.Left = Math.Max(0, (pnlContent.ClientSize.Width - busyOverlay.Width) / 2);
+        busyOverlay.Top = Math.Max(0, (pnlContent.ClientSize.Height - busyOverlay.Height) / 2);
+    }
+
+    private void OnBusyIndicatorChanged(object? sender, AppBusyChangedEventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => OnBusyIndicatorChanged(sender, e)));
+            return;
+        }
+
+        if (busyOverlay is null) return;
+        if (!e.IsBusy)
+        {
+            busyShowTimer.Stop();
+            busyOverlay.Visible = false;
+            return;
+        }
+
+        busyOverlay.Message = e.Message;
+        if (busyOverlay.Visible)
+        {
+            busyOverlay.BringToFront();
+        }
+        else if (!busyShowTimer.Enabled)
+        {
+            busyShowTimer.Start();
+        }
+    }
+
+    private void OnBusyShowTimerTick(object? sender, EventArgs e)
+    {
+        busyShowTimer.Stop();
+        if (!AppBusyIndicator.IsBusy || busyOverlay is null) return;
+        busyOverlay.Visible = true;
+        busyOverlay.BringToFront();
     }
 
     private void DenyAccess()
@@ -185,6 +234,11 @@ public partial class MainDashboardForm : Form
         lifetime.Cancel();
         sessionTimer.Stop();
         sessionTimer.Dispose();
+        AppBusyIndicator.Changed -= OnBusyIndicatorChanged;
+        pnlContent.Resize -= PositionBusyOverlay;
+        busyShowTimer.Stop();
+        busyShowTimer.Dispose();
+        busyOverlay?.Dispose();
         lifetime.Dispose();
     }
 

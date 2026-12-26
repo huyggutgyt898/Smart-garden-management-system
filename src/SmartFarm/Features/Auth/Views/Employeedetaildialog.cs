@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -200,10 +199,11 @@ public class EmployeeDetailDialog : Form
         if (detail.VaiTro == RoleEnum.Admin)
         {
             lblGreenhouseCaption.Text = "Nhà kính quản lý";
-            lblGreenhouse.Text = detail.NhaKinhQuanLy.Count == 0
-                ? "Chưa quản lý nhà kính nào"
-                : string.Join(Environment.NewLine, detail.NhaKinhQuanLy.Select(garden =>
-                    string.IsNullOrWhiteSpace(garden.ViTri) ? garden.TenNhaKinh : garden.TenNhaKinh + " — " + garden.ViTri));
+            lblGreenhouse.Text = detail.NhaKinhID is not int greenhouseId
+                ? "Tất cả nhà kính"
+                : string.IsNullOrWhiteSpace(detail.TenNhaKinh)
+                    ? "Nhà kính #" + greenhouseId
+                    : detail.TenNhaKinh;
         }
         else
         {

@@ -10,7 +10,7 @@ partial class MainDashboardForm
 {
     private System.ComponentModel.IContainer? components = null;
     private Sidebar pnlSidebar = null!;
-    private Panel pnlContent = null!;
+    private BufferedPanel pnlContent = null!;
     private Label lblPageTitle = null!;
     private Label lblScope = null!;
     protected override void Dispose(bool disposing) { if (disposing) { ReleaseDashboardResources(); components?.Dispose(); } base.Dispose(disposing); }
@@ -20,7 +20,7 @@ partial class MainDashboardForm
         components = new System.ComponentModel.Container();
         SuspendLayout();
         pnlSidebar = new Sidebar { Name = "pnlSidebar" };
-        pnlContent = new Panel
+        pnlContent = new BufferedPanel
         {
             Name = "pnlContent", Dock = DockStyle.Fill, BackColor = AppColors.Background
         };

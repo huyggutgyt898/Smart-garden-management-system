@@ -10,6 +10,8 @@ public static class AppSession
 {
     private static User? currentUser;
 
+    public static event Action? CurrentUserChanged;
+
     public static User? CurrentUser => Volatile.Read(ref currentUser);
     public static bool IsLoggedIn => CurrentUser != null;
 
@@ -33,11 +35,21 @@ public static class AppSession
 
         // Không giữ hash mật khẩu trong RAM sau khi xác thực xong.
         Interlocked.Exchange(ref currentUser, user.WithoutPasswordHash());
+        CurrentUserChanged?.Invoke();
     }
 
-    public static void SignOut() => Interlocked.Exchange(ref currentUser, null);
+    public static void SignOut()
+    {
+        Interlocked.Exchange(ref currentUser, null);
+        CurrentUserChanged?.Invoke();
+    }
 
     /// <summary>Kết quả kiểm tra phiên cũ không được đăng xuất một phiên mới vừa được tạo.</summary>
-    public static bool TrySignOut(User expected) =>
-        ReferenceEquals(Interlocked.CompareExchange(ref currentUser, null, expected), expected);
+    public static bool TrySignOut(User expected)
+    {
+        bool signedOut = ReferenceEquals(
+            Interlocked.CompareExchange(ref currentUser, null, expected), expected);
+        if (signedOut) CurrentUserChanged?.Invoke();
+        return signedOut;
+    }
 }

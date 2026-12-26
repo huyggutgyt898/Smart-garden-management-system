@@ -27,7 +27,7 @@ public enum Permission
     ViewSystemReports,
     DeleteCriticalData,
 
-    // Nghiệp vụ theo nhà kính (Admin: mọi nhà kính, Technician: nhà kính được giao)
+    // Nghiệp vụ theo nhà kính (Admin tổng: mọi nhà kính; Admin/KTV có mã nhà kính: phạm vi được giao)
     ViewGreenhouses,
     ViewCrops,
     UpdateSeasons,
@@ -45,12 +45,11 @@ public enum Permission
 }
 
 /// <summary>Phạm vi dữ liệu nhà kính mà người dùng được truy cập - dùng cho Repository/Service.</summary>
-/// <param name="IsUnrestricted">true = Admin, không giới hạn NhaKinhID.</param>
-/// <param name="GreenhouseId">NhaKinhID của Technician (null khi Admin).</param>
+/// <param name="IsUnrestricted">true chỉ với Admin tổng (NhaKinhID null).</param>
+/// <param name="GreenhouseId">NhaKinhID được giao cho Admin quản lý hoặc Technician.</param>
 public readonly record struct GreenhouseScope(bool IsUnrestricted, int? GreenhouseId)
 {
-    // Truyền thẳng vào SQL:  WHERE @isAdmin = TRUE OR "NhaKinhID" = @greenhouseId
-    // (Technician luôn có GreenhouseId; Admin có IsUnrestricted = true.)
+    // Truyền thẳng vào SQL: WHERE @isAdmin = TRUE OR "NhaKinhID" = @greenhouseId.
 }
 
 public static class AuthorizationService
@@ -60,7 +59,6 @@ public static class AuthorizationService
         Permission.ViewDashboard,
         Permission.ChangeOwnPassword,
         Permission.ViewGreenhouses,
-        Permission.ViewCrops,
         Permission.UpdateSeasons,
         Permission.RecordGrowthLogs,
         Permission.RecordHarvests,
@@ -72,7 +70,6 @@ public static class AuthorizationService
         Permission.HandleAlerts,
         Permission.ViewTasks,
         Permission.PerformTasks,
-        Permission.ViewReports,
         Permission.UseAi
     };
 
@@ -83,8 +80,9 @@ public static class AuthorizationService
     {
         [AppRoutes.Dashboard] = Permission.ViewDashboard,
         [AppRoutes.Greenhouses] = Permission.ViewGreenhouses,
+        [AppRoutes.GrowthLogs] = Permission.RecordGrowthLogs,
         [AppRoutes.Members] = Permission.ManageMembers,
-        [AppRoutes.Plants] = Permission.ViewCrops,
+        [AppRoutes.Plants] = Permission.ManageCrops,
         [AppRoutes.Seasons] = Permission.UpdateSeasons,
         [AppRoutes.Tasks] = Permission.ViewTasks,
         [AppRoutes.IoT] = Permission.ViewIoT,
@@ -107,8 +105,18 @@ public static class AuthorizationService
 
     public static bool HasPermission(Permission permission) => HasPermission(AppSession.CurrentUser, permission);
 
-    public static bool CanAccess(string route, User? user) =>
-        RoutePermissions.TryGetValue(route, out Permission required) && HasPermission(user, required);
+    public static bool CanAccess(string route, User? user)
+    {
+        if (user?.VaiTro != RoleEnum.Admin &&
+            string.Equals(route, AppRoutes.Statistics, StringComparison.Ordinal))
+            return false;
+
+        if (user?.VaiTro == RoleEnum.Admin &&
+            string.Equals(route, AppRoutes.IoT, StringComparison.Ordinal))
+            return false;
+
+        return RoutePermissions.TryGetValue(route, out Permission required) && HasPermission(user, required);
+    }
 
     public static bool CanAccess(string route) => CanAccess(route, AppSession.CurrentUser);
 
@@ -119,19 +127,31 @@ public static class AuthorizationService
             throw new UnauthorizedAccessException("Bạn không có quyền truy cập chức năng này.");
     }
 
-    /// <summary>Admin: mọi nhà kính. Technician: chỉ nhà kính được giao. Vai trò khác: không được truy cập.</summary>
+    /// <summary>Admin tổng: mọi nhà kính; Admin/KTV có phạm vi: chỉ nhà kính được giao.</summary>
     public static bool CanAccessGreenhouse(User? user, int greenhouseId)
     {
-        if (user is null || !user.TrangThai) return false;
+        if (user is null || !user.TrangThai || greenhouseId <= 0) return false;
         return user.VaiTro switch
         {
-            RoleEnum.Admin => true,
+            RoleEnum.Admin => user.NhaKinhID is null || user.NhaKinhID == greenhouseId,
             RoleEnum.Technician => user.NhaKinhID.HasValue && user.NhaKinhID.Value == greenhouseId,
             _ => false
         };
     }
 
     public static bool CanAccessGreenhouse(int greenhouseId) => CanAccessGreenhouse(AppSession.CurrentUser, greenhouseId);
+
+    /// <summary>Admin toàn cục quản lý mọi tài khoản; Admin gắn nhà kính chỉ quản lý KTV của nhà kính đó.</summary>
+    public static bool CanManageEmployeeInScope(
+        RoleEnum actorRole, bool actorActive, int? actorGreenhouseId,
+        RoleEnum employeeRole, int? employeeGreenhouseId)
+    {
+        if (!actorActive || actorRole != RoleEnum.Admin)
+            return false;
+
+        return actorGreenhouseId is null
+            || (employeeRole == RoleEnum.Technician && employeeGreenhouseId == actorGreenhouseId);
+    }
 
     /// <summary>
     /// Phạm vi lọc dữ liệu cho người dùng hiện tại. Lấy từ session, KHÔNG nhận NhaKinhID từ UI
@@ -145,8 +165,9 @@ public static class AuthorizationService
 
         return user.VaiTro switch
         {
-            RoleEnum.Admin => new GreenhouseScope(true, null),
-            RoleEnum.Technician when user.NhaKinhID.HasValue => new GreenhouseScope(false, user.NhaKinhID),
+            RoleEnum.Admin when user.NhaKinhID is null => new GreenhouseScope(true, null),
+            RoleEnum.Admin when user.NhaKinhID is > 0 => new GreenhouseScope(false, user.NhaKinhID),
+            RoleEnum.Technician when user.NhaKinhID is > 0 => new GreenhouseScope(false, user.NhaKinhID),
             _ => throw new UnauthorizedAccessException("Tài khoản không có phạm vi nhà kính hợp lệ.")
         };
     }
